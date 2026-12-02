@@ -54,6 +54,14 @@ import androidx.compose.ui.unit.sp
 import com.ocam.io.PhotoDetails
 import com.ocam.io.PhotoLibrary
 import com.ocam.io.ReviewShot
+import com.ocam.lut.CubeLut
+import com.ocam.lut.LutrRepo
+import com.ocam.lut.applyTo
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -62,6 +70,9 @@ import kotlin.math.max
 /** What a texture can be counted on to hold, and what is worth keeping in memory per picture. */
 private const val REVIEW_LONG_SIDE = 4096
 private const val REVIEW_MAX_PIXELS = 16_000_000L
+
+/** What a look is tried out on: enough to judge it by, little enough to redo at each swipe. */
+private const val LOOK_PREVIEW_PIXELS = 1_500_000f
 
 /** How far a picture can be enlarged, and how far a double tap goes. */
 private const val MOST_ZOOM = 8f
@@ -104,10 +115,18 @@ fun ReviewScreen(
     shots: List<ReviewShot>,
     onDelete: (ReviewShot) -> Unit,
     onClose: () -> Unit,
+    lutrHost: LutrHost,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onClose)
+
+    val lutr = rememberLutrState()
+    val lutrRepo = remember { LutrRepo(context) }
+    val looks = remember(lutr.set, lutr.catalog, lutrHost.luts) { lookItems(lutr, lutrHost) }
+    val look = if (looks.isEmpty()) null else looks[lutr.index.mod(looks.size)]
+    LutrLoader(lutr, lutrHost, lutrRepo, look)
+    val swipe = with(LocalDensity.current) { 40.dp.toPx() }
 
     val pager = rememberPagerState { shots.size }
     var zoomed by remember { mutableStateOf(false) }
@@ -136,7 +155,23 @@ fun ReviewScreen(
             // While a picture is enlarged a drag moves around in it.
             userScrollEnabled = !zoomed,
             key = { shots[it].key },
-            modifier = Modifier.fillMaxSize(),
+            // With LUTr on, a swipe up or down on the picture is the next or the last look. The
+            // pager still takes the sideways ones, and an enlarged picture takes them all.
+            modifier = Modifier.fillMaxSize().pointerInput(lutr.on, looks.size) {
+                if (!lutr.on) return@pointerInput
+                var moved = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { moved = 0f },
+                    onVerticalDrag = { change, amount ->
+                        change.consume()
+                        moved += amount
+                    },
+                    onDragEnd = {
+                        if (moved <= -swipe) lutr.step(1, looks.size)
+                        if (moved >= swipe) lutr.step(-1, looks.size)
+                    },
+                )
+            },
         ) { page ->
             val shot = shots[page]
             val isCurrent = page == pager.currentPage
@@ -155,6 +190,7 @@ fun ReviewScreen(
                     onZoomed = { if (isCurrent) zoomed = it },
                     onLoaded = onLoaded,
                     isCurrent = isCurrent,
+                    look = lutr.cube.takeIf { lutr.on && isCurrent },
                 )
             }
         }
@@ -172,6 +208,15 @@ fun ReviewScreen(
                     active = false,
                     enabled = current != null && !current.isVideo,
                     onClick = { editing = current },
+                )
+                FlatButton(
+                    label = "LUTR",
+                    active = lutr.on,
+                    enabled = current != null && !current.isVideo,
+                    onClick = {
+                        lutr.on = !lutr.on
+                        lutr.note = ""
+                    },
                 )
                 FlatButton(
                     label = "SHARE",
@@ -197,6 +242,10 @@ fun ReviewScreen(
             }
 
             Box(modifier = Modifier.weight(1f))
+
+            if (lutr.on && current?.isVideo != true) {
+                LutrBar(lutr, lutrHost, lutrRepo, looks, look, current, Modifier.padding(bottom = 6.dp))
+            }
 
             Row(
                 modifier = Modifier
@@ -234,6 +283,8 @@ private fun ReviewPage(
     isCurrent: Boolean,
     onZoomed: (Boolean) -> Unit,
     onLoaded: (String, FrameStats) -> Unit,
+    /** A look to show the picture through, without touching the file. */
+    look: CubeLut? = null,
 ) {
     val context = LocalContext.current
     var failed by remember { mutableStateOf(false) }
@@ -266,10 +317,33 @@ private fun ReviewPage(
         if (isCurrent && picture != null) onLoaded(picture.details, picture.stats)
     }
 
+    // Kept until the next look is ready, so a swipe goes from one to the other and not through plain.
+    val graded by produceState<Bitmap?>(null, loaded, look) {
+        val picture = loaded
+        if (picture == null || look == null) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                val from = picture.bitmap
+                val scale = min(1f, sqrt(LOOK_PREVIEW_PIXELS / (from.width.toFloat() * from.height)))
+                val width = (from.width * scale).roundToInt().coerceAtLeast(1)
+                val height = (from.height * scale).roundToInt().coerceAtLeast(1)
+                val small = if (scale < 1f) Bitmap.createScaledBitmap(from, width, height, true) else from
+                val pixels = IntArray(width * height)
+                small.getPixels(pixels, 0, width, 0, 0, width, height)
+                if (small !== from) small.recycle()
+                look.applyTo(pixels)
+                Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+        } ?: value
+    }
+
     Box(modifier = Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
         val picture = loaded
         when {
-            picture != null -> ZoomablePicture(picture.bitmap, onZoomed)
+            picture != null -> ZoomablePicture(graded?.takeIf { look != null } ?: picture.bitmap, onZoomed)
             failed -> Text("This file cannot be shown here", color = Color(0x99FFFFFF), fontSize = 12.sp)
             else -> Text("…", color = Color(0x99FFFFFF), fontSize = 12.sp)
         }

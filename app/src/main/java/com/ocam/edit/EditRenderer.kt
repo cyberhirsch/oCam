@@ -10,6 +10,8 @@ import android.util.Log
 import com.ocam.io.PhotoLibrary
 import com.ocam.io.PhotoRow
 import com.ocam.io.PhotoStore
+import com.ocam.lut.CubeLut
+import com.ocam.lut.applyTo
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,17 +80,44 @@ object EditRenderer {
      *
      * @return the name of the new file, or null if it could not be made.
      */
-    fun saveCopy(context: Context, row: PhotoRow, baseName: String, edit: PhotoEdit): String? {
+    fun saveCopy(context: Context, row: PhotoRow, baseName: String, edit: PhotoEdit): String? =
+        saveChanged(context, row, baseName, "edit") { render(it, edit, cropped = true) }
+
+    /** The picture through a look, written beside the original like any other edit. */
+    fun saveGraded(context: Context, row: PhotoRow, baseName: String, look: CubeLut): String? =
+        saveChanged(context, row, baseName, "lut") { source ->
+            val out = source.copy(Bitmap.Config.ARGB_8888, true)
+            val rows = 64
+            val strip = IntArray(out.width * rows)
+            var y = 0
+            while (y < out.height) {
+                val count = minOf(rows, out.height - y)
+                out.getPixels(strip, 0, out.width, 0, y, out.width, count)
+                // The last strip is shorter; what lies past it in the array is left over and unread.
+                look.applyTo(strip)
+                out.setPixels(strip, 0, out.width, 0, y, out.width, count)
+                y += count
+            }
+            out
+        }
+
+    private fun saveChanged(
+        context: Context,
+        row: PhotoRow,
+        baseName: String,
+        kind: String,
+        change: (Bitmap) -> Bitmap,
+    ): String? {
         for (pixels in EXPORT_PIXELS) {
             var source: Bitmap? = null
             var result: Bitmap? = null
             try {
                 source = PhotoLibrary.picture(context, row, EXPORT_LONG_SIDE, pixels) ?: return null
-                result = render(source, edit, cropped = true)
+                result = change(source)
                 source.recycle()
                 source = null
                 val stamp = SimpleDateFormat("HHmmss", Locale.US).format(Date())
-                return PhotoStore.saveEdited(context, result, "${baseName}_edit_$stamp", PhotoLibrary.uri(row))
+                return PhotoStore.saveEdited(context, result, "${baseName}_${kind}_$stamp", PhotoLibrary.uri(row))
             } catch (e: OutOfMemoryError) {
                 Log.w(TAG, "No room to edit ${row.name} at $pixels pixels")
             } catch (e: Exception) {

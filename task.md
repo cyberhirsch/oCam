@@ -167,3 +167,18 @@ Written, unit tested (the maths only), not yet tested on a phone.
   (edited from at most 24 megapixels), the copy's EXIF, clip playback in both orientations, a trimmed
   HEVC or 10-bit clip, and a clip named after a picture.
 - Not built: undo steps, editing a clip's picture (crop, light), exact-frame cuts, HEIC or RAW output.
+
+## Outside the roadmap: LUTr looks in review
+
+Written, unit tested (the lookup maths only), not yet tested on a phone or against the live site.
+
+- LUTR in photo review: swipe up or down on the picture to go through LUTr's looks, shown on that
+  picture. FILM, GRADES and FAVORITES pick the set. FAVORITE keeps the cube in the LUT folder, CAMERA
+  makes it the camera's look (kept first), APPLY writes `<name>_lut_<time>.jpg`.
+- Only looks made for a finished Rec.709 or sRGB picture are offered (732 of 1170); log-camera looks
+  are left out. A Rec.709-input look is applied without the small gamma step the site does.
+- The swipe preview uses LUTr's 8-bit 33-cubed atlas; FAVORITE, CAMERA and APPLY fetch the full cube.
+- Test on a phone: the first catalog fetch (2.1 MB), swiping up and down against the pager and pinch,
+  offline with and without favorites, APPLY on a large still, two looks with the same title.
+- Not built: search or tags, thumbnails of several looks at once, a slim catalog on the LUTr side,
+  licence text shown beyond its short name, looks on clips.

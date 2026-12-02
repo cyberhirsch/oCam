@@ -242,6 +242,14 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
             shots = state.shots,
             onDelete = viewModel::deleteShot,
             onClose = viewModel::closeReview,
+            lutrHost = LutrHost(
+                luts = state.luts,
+                active = state.lutName,
+                folder = viewModel.lutFolderFile,
+                onChanged = viewModel::refreshLuts,
+                onCamera = viewModel::setLut,
+                onDelete = viewModel::deleteLut,
+            ),
         )
     }
 

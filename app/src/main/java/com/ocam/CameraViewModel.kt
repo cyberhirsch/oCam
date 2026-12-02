@@ -775,6 +775,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         else _state.update { it.copy(luts = lutStore.list()) }
     }
 
+    /** A look was written into the folder from review. */
+    fun refreshLuts() = _state.update { it.copy(luts = lutStore.list()) }
+
+    val lutFolderFile: java.io.File get() = lutStore.folder
+
     /** Where to drop .cube files by hand, shown in settings so the folder can be found. */
     fun lutFolder(): String = lutStore.folder.absolutePath
 
