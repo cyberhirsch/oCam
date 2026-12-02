@@ -97,6 +97,7 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
     // colour are drawn from that copy, so while either is on it is read larger and more often.
     val peaking = state.aids.peaking
     val falseColor = state.aids.falseColor
+    val tracker = remember { PointTracker() }
     LaunchedEffect(state.selectedLensId, peaking, falseColor) {
         val overlays = peaking || falseColor
         if (!overlays) frame = FrameStats(frame.luma, frame.exposureOffset)
@@ -116,6 +117,15 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
             val transform = if (overlays) view.getTransform(null) else null
             frame = withContext(Dispatchers.Default) {
                 analyseFrame(bitmap, peaking, falseColor, transform)
+            }
+            viewModel.onMeter(frame.exposureOffset)
+            // The same small copy is where the tapped patch is looked for, so focus can stay on
+            // it as the camera moves.
+            val now = viewModel.state.value
+            val point = now.focusPoint
+            if (now.settings.focusTrack && point != null) {
+                withContext(Dispatchers.Default) { tracker.follow(bitmap, now.focusTapId, point) }
+                    ?.let { viewModel.trackMoved(it.first, it.second) }
             }
             bitmap.recycle()
         }
@@ -215,11 +225,12 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxWidth().height(96.dp),
                 )
                 ModeBar(
-                    state, viewModel, vertical = false, settings = false,
+                    state, viewModel, vertical = false,
                     modifier = Modifier.fillMaxWidth().background(ModeGround).navigationBarsPadding(),
                 )
             }
         }
+        KeyMarks(state.aids.volumeKeys, ContextCompat.getDisplayOrDefault(LocalContext.current).rotation)
     }
 
     if (state.settingsOpen) {
@@ -343,6 +354,9 @@ private fun CameraPreview(
                 PreviewTexture(state, viewModel, onTap, onTextureView)
                 AnalysisOverlay(frame, modifier = Modifier.fillMaxSize())
                 state.subject?.let { SubjectOverlay(it, modifier = Modifier.fillMaxSize()) }
+                state.focusPoint?.takeIf { state.settings.focusTrack }?.let {
+                    FocusMark(it, modifier = Modifier.fillMaxSize())
+                }
             }
 
             // The picture being built replaces the live frame, at the frame's own scale.
@@ -386,13 +400,22 @@ private fun PreviewTexture(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    onTap()
-                    viewModel.tapPreview(
-                        offset.x / size.width.toFloat(),
-                        offset.y / size.height.toFloat(),
-                    )
-                }
+                detectTapGestures(
+                    onLongPress = { offset ->
+                        onTap()
+                        viewModel.holdPreview(
+                            offset.x / size.width.toFloat(),
+                            offset.y / size.height.toFloat(),
+                        )
+                    },
+                    onTap = { offset ->
+                        onTap()
+                        viewModel.tapPreview(
+                            offset.x / size.width.toFloat(),
+                            offset.y / size.height.toFloat(),
+                        )
+                    },
+                )
             }
             .pointerInput(state.whiteBalanceAdjust) {
                 if (!state.whiteBalanceAdjust) return@pointerInput

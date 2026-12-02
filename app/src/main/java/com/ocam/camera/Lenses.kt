@@ -89,10 +89,16 @@ data class LensCapabilities(
     val supportsRaw: Boolean,
     val supportsHeic: Boolean,
     val hasAutoFocus: Boolean,
+    val hasFlash: Boolean,
 ) {
     /** The named illuminants this camera offers, in the order they are shown. */
     val whiteBalancePresets: List<WhiteBalance>
-        get() = WhiteBalance.entries.filter { it != WhiteBalance.CUSTOM && it.awbMode in awbModes }
+        get() = WhiteBalance.entries.filter {
+            it != WhiteBalance.CUSTOM && it != WhiteBalance.AUTO && it.awbMode in awbModes
+        }
+
+    val supportsAutoWhiteBalance: Boolean
+        get() = CameraMetadata.CONTROL_AWB_MODE_AUTO in awbModes
 
     /** Whether this camera can straighten its own lens, rather than only report that it cannot. */
     val supportsUndistort: Boolean
@@ -141,6 +147,7 @@ data class LensCapabilities(
             supportsRaw = false,
             supportsHeic = false,
             hasAutoFocus = false,
+            hasFlash = false,
         )
     }
 }
@@ -172,6 +179,7 @@ fun CameraCharacteristics.capabilities(): LensCapabilities {
             rawSize() != null,
         supportsHeic = supportsHeic(),
         hasAutoFocus = afModes.any { it != CameraMetadata.CONTROL_AF_MODE_OFF },
+        hasFlash = get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
     )
 }
 

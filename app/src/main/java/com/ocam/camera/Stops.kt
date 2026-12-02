@@ -43,8 +43,8 @@ fun <T : Number> nearestStop(stops: List<T>, value: Double): Int {
 
 /** What the volume keys do. */
 enum class VolumeKeys(val label: String) {
-    /** Up records - starts and stops a run - and down takes a photo. */
-    SPLIT("REC / PHOTO"),
+    /** Up takes a photo and down records - starts and stops a run. */
+    SPLIT("PHOTO / REC"),
     /** Either key is the shutter of whatever mode is chosen. */
     SHUTTER("SHUTTER"),
     OFF("OFF"),

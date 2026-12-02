@@ -52,11 +52,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 const val MIN_KELVIN = 2000
 const val MAX_KELVIN = 10000
 private const val KELVIN_SPAN = 6000f
+/** The slowest shutter an automatic shutter will reach: an eighth of a second. */
+private const val SLOWEST_AUTO_SHUTTER_NS = 125_000_000L
+
 /** How long an install may stay unanswered before it is offered again. */
 private const val INSTALL_PATIENCE_MILLIS = 120_000L
 
@@ -85,6 +90,9 @@ data class CameraUiState(
     val locationAllowed: Boolean = false,
     /** The face focus is following, in preview coordinates, while eye focus is on. */
     val subject: Subject? = null,
+    /** The point focus is following since it was tapped, and a count that tells one tap from the next. */
+    val focusPoint: Pair<Float, Float>? = null,
+    val focusTapId: Int = 0,
     /** The film simulations on this phone, and the one in use. */
     val luts: List<LutFile> = emptyList(),
     val lutName: String? = null,
@@ -160,6 +168,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
     private var timerJob: Job? = null
     /** Where the frame was last tapped, which is where the magnifier looks. */
     private var lastTap: Pair<Float, Float>? = null
+
+    /** The lens last used on each side of the phone, which is the one the switch goes back to. */
+    private val lastLensByFacing = mutableMapOf<Int, String>()
 
     private val lutStore = LutStore(application)
     /** Alive only while a simulation is chosen; the camera draws through it when it is. */
@@ -491,8 +502,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         }
 
         armedLensId = null
+        lastLensByFacing[lens.facing] = lensId
         _state.update { it.copy(selectedLensId = lensId) }
         openIfReady()
+    }
+
+    /** Turn the phone's other side: the lens last used there, or the first one it has. */
+    fun flipCamera() {
+        val state = _state.value
+        if (state.busy || state.sequence != null || state.countdown != null) return
+        val current = state.selectedLens ?: return
+        lastLensByFacing[current.facing] = current.id
+        val others = state.visibleLenses.filter { it.facing != current.facing }
+        if (others.isEmpty()) {
+            onStatus("There is no lens on the other side")
+            return
+        }
+        val target = others.firstOrNull { it.id == lastLensByFacing[it.facing] }
+            ?: others.firstOrNull { riskReason(it) == null }
+            ?: others.first()
+        selectLens(target.id)
+    }
+
+    /** The lamp beside the lens, on or off. */
+    fun toggleTorch() {
+        if (!_state.value.capabilities.hasFlash) {
+            onStatus("This lens has no lamp")
+            return
+        }
+        updateSettings { it.copy(torch = !it.torch) }
     }
 
     private fun riskReason(lens: Lens): String? = when {
@@ -600,11 +638,101 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         updateSettings { it.copy(deviceRotation = degrees) }
     }
 
-    fun setIso(iso: Int) = updateSettings { it.copy(iso = iso) }
+    /**
+     * While the camera's own meter runs, the two values in the settings are not what it is using.
+     * Anything that takes a value back starts from what the meter had found.
+     */
+    private fun withLive(settings: CaptureSettings): CaptureSettings {
+        if (!settings.autoExposure) return settings
+        val state = _state.value
+        return settings.copy(
+            iso = state.liveIso ?: settings.iso,
+            exposureTimeNs = state.liveExposureNs ?: settings.exposureTimeNs,
+        )
+    }
 
-    fun setExposureTime(nanos: Long) = updateSettings { it.copy(exposureTimeNs = nanos) }
+    fun setIso(iso: Int) = updateSettings { withLive(it).copy(iso = iso, autoIso = false) }
 
-    fun setFocusDiopters(diopters: Float) = updateSettings { it.copy(focusDiopters = diopters) }
+    fun setExposureTime(nanos: Long) =
+        updateSettings { withLive(it).copy(exposureTimeNs = nanos, autoShutter = false) }
+
+    fun setAutoIso() {
+        if (!_state.value.capabilities.supportsManualIso) return
+        updateSettings { it.copy(autoIso = true) }
+    }
+
+    fun setAutoShutter() {
+        if (!_state.value.capabilities.supportsManualShutter) return
+        updateSettings { it.copy(autoShutter = true) }
+    }
+
+    private var meterTicks = 0
+
+    /**
+     * With one of the two values handed over and the other held, the camera's own meter cannot
+     * help: it sets both or neither. So the one that was handed over is walked towards the light
+     * by this app's meter, half the error at a time, which settles without swinging.
+     */
+    fun onMeter(offset: Float?) {
+        val state = _state.value
+        val settings = state.settings
+        if (offset == null || settings.autoIso == settings.autoShutter) return
+        if (!state.capabilities.supportsManualSensor || state.busy || state.sequence != null) return
+        if (++meterTicks % 2 != 0 || abs(offset) < 0.3f) return
+        val factor = 2.0.pow(-offset * 0.5)
+        if (settings.autoIso) {
+            val range = state.capabilities.isoRange ?: return
+            val iso = (settings.iso * factor).roundToInt().coerceIn(range.lower, range.upper)
+            if (iso != settings.iso) updateSettings { it.copy(iso = iso) }
+        } else {
+            val range = state.capabilities.exposureTimeRange ?: return
+            // Slower than this and the preview itself stutters.
+            val slowest = minOf(range.upper, SLOWEST_AUTO_SHUTTER_NS).coerceAtLeast(range.lower)
+            val exposure = (settings.exposureTimeNs * factor).toLong().coerceIn(range.lower, slowest)
+            if (exposure != settings.exposureTimeNs) updateSettings { it.copy(exposureTimeNs = exposure) }
+        }
+    }
+
+    /** A distance set by hand, which takes focus back from whatever was following. */
+    fun setFocusDiopters(diopters: Float) {
+        _state.update { it.copy(subject = null, focusPoint = null) }
+        updateSettings { it.copy(focusDiopters = diopters, eyeFocus = false, focusTrack = false) }
+    }
+
+    /** Hand focus to the camera: a face's eye where there is one, the frame where there is not. */
+    fun setFocusAuto() {
+        val state = _state.value
+        if (!state.capabilities.hasAutoFocus) {
+            showError("This lens cannot search for focus")
+            return
+        }
+        _state.update { it.copy(focusPoint = null) }
+        updateSettings { it.copy(eyeFocus = true, focusTrack = false) }
+        controller.clearFocusPoint()
+        onStatus(
+            when {
+                state.capabilities.reportsEyes -> "Following the eye"
+                state.capabilities.supportsFaceFocus -> "Following the face - this lens does not report eyes"
+                else -> "Focusing by itself - this lens does not look for faces"
+            }
+        )
+    }
+
+    /** Stop following and stay at the distance that had been found. */
+    private fun holdFocus() {
+        val live = _state.value.liveFocusDiopters
+        _state.update { it.copy(subject = null, focusPoint = null) }
+        updateSettings {
+            it.copy(eyeFocus = false, focusTrack = false, focusDiopters = live ?: it.focusDiopters)
+        }
+    }
+
+    override fun onExposureLocked(iso: Int, exposureTimeNs: Long) {
+        updateSettings {
+            it.copy(iso = iso, exposureTimeNs = exposureTimeNs, autoIso = false, autoShutter = false)
+        }
+        onStatus("Exposure locked there - AUTO lets it go")
+    }
 
     /**
      * The one reading taken from the camera's own meter, as the lens opens. It lands in the same
@@ -693,14 +821,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
     }
 
     /**
-     * A tap on the frame means "look there once". The lens searches, and the distance it lands
-     * on becomes the distance it holds - which is the only way a fixed focus distance can be
-     * found quickly.
+     * A tap on the frame means "that, there". Focus leaves the face and stays on what was tapped:
+     * the screen follows the patch as the camera moves, and the lens keeps searching on it.
      */
     fun tapPreview(normalizedX: Float, normalizedY: Float) {
-        if (_state.value.whiteBalanceAdjust) return
+        val state = _state.value
+        if (state.whiteBalanceAdjust || state.sequence != null) return
         lastTap = normalizedX to normalizedY
-        controller.rackFocusAt(normalizedX, normalizedY)
+        if (!state.capabilities.hasAutoFocus) {
+            onStatus("This lens cannot search for focus")
+            return
+        }
+        _state.update {
+            it.copy(subject = null, focusPoint = normalizedX to normalizedY, focusTapId = it.focusTapId + 1)
+        }
+        updateSettings { it.copy(eyeFocus = false, focusTrack = true) }
+        controller.trackFocusAt(normalizedX, normalizedY, moved = false)
+    }
+
+    /** The tapped patch was found somewhere else in the frame. */
+    fun trackMoved(normalizedX: Float, normalizedY: Float) {
+        if (!_state.value.settings.focusTrack) return
+        _state.update { it.copy(focusPoint = normalizedX to normalizedY) }
+        controller.trackFocusAt(normalizedX, normalizedY, moved = true)
+    }
+
+    /** A finger held on the frame: meter there, and keep that exposure. */
+    fun holdPreview(normalizedX: Float, normalizedY: Float) {
+        val state = _state.value
+        if (state.whiteBalanceAdjust || state.sequence != null || state.busy) return
+        onStatus("Metering there")
+        controller.lockExposureAt(normalizedX, normalizedY)
     }
 
     /**
@@ -762,11 +913,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
             capture()
             return
         }
-        // Focus has to stay where it is while frames add up, so it stops following first. The
-        // switch keeps the distance it had found.
-        if (state.settings.eyeFocus) toggleEyeFocus()
+        // Focus and exposure have to stay where they are while frames add up, so whatever was
+        // following stops first and keeps what it had found. Exposure is handed back afterwards.
+        if (state.settings.autoFocus) holdFocus()
+        if (state.settings.autoIso || state.settings.autoShutter) {
+            autoBeforeRun = state.settings.autoIso to state.settings.autoShutter
+            updateSettings { withLive(it).copy(autoIso = false, autoShutter = false) }
+        }
         controller.startSequence(state.sequenceOptions)
     }
+
+    /** Which of sensitivity and shutter were the camera's before a run took them. */
+    private var autoBeforeRun: Pair<Boolean, Boolean>? = null
 
     /** Choose what the shutter does. Not while it is doing something. */
     fun selectSequenceMode(mode: SequenceMode) {
@@ -785,8 +943,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
     private var lastRunMode = SequenceMode.LAPSE
 
     /**
-     * One press of a volume key. Set to record and photo, up starts and stops the run and down takes
-     * a photo. A photo cannot be taken while a run's mode is chosen - its session has no still stream -
+     * One press of a volume key. Set to photo and record, up takes a photo and down starts and stops
+     * the run. A photo cannot be taken while a run's mode is chosen - its session has no still stream -
      * so each key first moves to its own kind of mode and the next press shoots.
      */
     fun volumeKey(up: Boolean) {
@@ -796,11 +954,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
             VolumeKeys.SHUTTER -> shutter()
             VolumeKeys.SPLIT -> {
                 val photo = state.sequenceMode == SequenceMode.OFF
+                val record = !up
                 when {
                     // Whatever is open, either key means back to shooting first.
                     state.reviewOpen -> closeReview()
-                    up && !photo -> shutter()
-                    up -> selectSequenceMode(lastRunMode)
+                    record && !photo -> shutter()
+                    record -> selectSequenceMode(lastRunMode)
                     state.sequence != null -> onStatus("Recording: the record key stops it")
                     photo -> shutter()
                     else -> selectSequenceMode(SequenceMode.OFF)
@@ -831,6 +990,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
 
     override fun onSequence(progress: SequenceProgress?) {
         _state.update { it.copy(sequence = progress) }
+        if (progress == null) {
+            autoBeforeRun?.let { (iso, shutter) ->
+                autoBeforeRun = null
+                updateSettings { it.copy(autoIso = iso, autoShutter = shutter) }
+            }
+        }
     }
 
     /** A file arrives in several steps, so this waits for them to finish before looking. */
@@ -902,26 +1067,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
      * was on rather than jumping back to where the slider was.
      */
     fun toggleEyeFocus() {
-        val state = _state.value
-        if (!state.settings.eyeFocus && !state.capabilities.supportsFaceFocus) {
-            showError("This lens cannot look for faces")
-            return
-        }
-        val turningOn = !state.settings.eyeFocus
-        updateSettings { current ->
-            current.copy(
-                eyeFocus = turningOn,
-                focusDiopters = if (turningOn) current.focusDiopters
-                else state.liveFocusDiopters ?: current.focusDiopters,
-            )
-        }
-        if (!turningOn) _state.update { it.copy(subject = null) }
-        if (turningOn) {
-            onStatus(
-                if (state.capabilities.reportsEyes) "Following the eye"
-                else "Following the face - this lens does not report eyes"
-            )
-        }
+        if (_state.value.settings.eyeFocus) holdFocus() else setFocusAuto()
     }
 
     fun capture() = controller.capture()
@@ -997,9 +1143,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         previewSize: Size,
         streams: String,
     ) {
-        val settings = clampToCapabilities(_state.value.settings, capabilities)
+        // A point followed on one lens is somewhere else, or nowhere, on the next.
+        val settings = clampToCapabilities(_state.value.settings, capabilities).copy(focusTrack = false)
         _state.update {
             it.copy(
+                focusPoint = null,
                 capabilities = capabilities,
                 settings = settings,
                 streamSummary = streams,
@@ -1081,11 +1229,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         val whiteBalance = when {
             settings.whiteBalance == WhiteBalance.CUSTOM &&
                 capabilities.supportsManualWhiteBalance -> settings.whiteBalance
+            settings.whiteBalance == WhiteBalance.AUTO &&
+                capabilities.supportsAutoWhiteBalance -> settings.whiteBalance
             settings.whiteBalance in presets -> settings.whiteBalance
             else -> presets.firstOrNull() ?: WhiteBalance.DAYLIGHT
         }
         return settings.copy(
-            eyeFocus = settings.eyeFocus && capabilities.supportsFaceFocus,
+            eyeFocus = settings.eyeFocus && capabilities.hasAutoFocus,
+            autoIso = settings.autoIso && capabilities.supportsManualIso,
+            autoShutter = settings.autoShutter && capabilities.supportsManualShutter,
+            torch = settings.torch && capabilities.hasFlash,
             iso = capabilities.isoRange?.clamp(settings.iso) ?: settings.iso,
             exposureTimeNs = capabilities.exposureTimeRange?.clamp(settings.exposureTimeNs)
                 ?: settings.exposureTimeNs,

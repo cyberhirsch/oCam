@@ -42,11 +42,13 @@ enum class WhiteBalance(val label: String, val kelvin: Int, val awbMode: Int) {
     DAYLIGHT("DAY", 5500, CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT),
     SHADE("SHD", 7500, CameraMetadata.CONTROL_AWB_MODE_SHADE),
     CUSTOM("ADJ", 0, CameraMetadata.CONTROL_AWB_MODE_OFF),
+    /** The camera balances by itself. The temperature is only where a drag away from it starts. */
+    AUTO("AUTO", 5500, CameraMetadata.CONTROL_AWB_MODE_AUTO),
 }
 
 /**
- * What the camera is being told to do. There is no automatic mode in here: exposure, focus and
- * white balance are all set, and the camera changes none of them by itself.
+ * What the camera is being told to do. Exposure, focus and white balance are all set, and the
+ * camera changes none of them by itself - except the ones handed to it by name below.
  */
 data class CaptureSettings(
     val iso: Int = 400,
@@ -55,6 +57,13 @@ data class CaptureSettings(
     val focusDiopters: Float = 0f,
     /** While true, focus follows a face's eye instead of staying at [focusDiopters]. */
     val eyeFocus: Boolean = false,
+    /** While true, focus follows the point that was tapped instead of staying at [focusDiopters]. */
+    val focusTrack: Boolean = false,
+    /** While true this value is found for the light there is. Both together are the camera's own meter. */
+    val autoIso: Boolean = false,
+    val autoShutter: Boolean = false,
+    /** The lamp beside the lens, lit steadily. */
+    val torch: Boolean = false,
     val whiteBalance: WhiteBalance = WhiteBalance.DAYLIGHT,
     /** The temperature [WhiteBalance.CUSTOM] is aiming at. */
     val kelvin: Int = 5500,
@@ -68,7 +77,13 @@ data class CaptureSettings(
     val format: CaptureFormat = CaptureFormat.JPEG,
     /** Physical device rotation in degrees, from the orientation sensor. */
     val deviceRotation: Int = 0,
-)
+) {
+    /** Sensitivity and shutter are both the camera's, so its own meter runs. */
+    val autoExposure: Boolean get() = autoIso && autoShutter
+
+    /** The lens is searching by itself, on a face or on a point. */
+    val autoFocus: Boolean get() = eyeFocus || focusTrack
+}
 
 /** The colour of a blackbody at [kelvin], as Tanner Helland's approximation of it. */
 private fun illuminantRgb(kelvin: Int): Triple<Double, Double, Double> {

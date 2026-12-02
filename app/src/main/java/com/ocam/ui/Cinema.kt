@@ -1,5 +1,6 @@
 package com.ocam.ui
 
+import android.view.Surface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.ocam.CameraUiState
 import com.ocam.CameraViewModel
 import com.ocam.camera.GridMode
+import com.ocam.camera.VolumeKeys
 import com.ocam.camera.WhiteBalance
 import com.ocam.camera.isoStops
 import com.ocam.camera.kelvinStops
@@ -112,6 +114,8 @@ private const val ICON_EYE = "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z M12 9.5
 private const val ICON_PEAK = "M3 19l6-10 4 6 3-4 5 8z M6 5h.01 M11 3h.01 M16 5h.01"
 private const val ICON_MAG = "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13 M15.5 15.5L21 21 M10.5 8v5 M8 10.5h5"
 private const val ICON_QR = "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h2v2h-2z M18 18h2v2h-2z"
+private const val ICON_TORCH = "M8 3h8v3l-2.5 3.5V21h-3V9.5L8 6z M8 6h8 M12 13v2"
+private const val ICON_FLIP = "M4 11a8 8 0 0 1 14.5-4 M19 3v4h-4 M20 13a8 8 0 0 1-14.5 4 M5 21v-4h4"
 private const val ICON_SETTINGS = "M12 8.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7 M12 3v3 M12 18v3 M3 12h3 M18 12h3 " +
     "M5.6 5.6l2.1 2.1 M16.3 16.3l2.1 2.1 M5.6 18.4l2.1-2.1 M16.3 7.7l2.1-2.1"
 
@@ -153,10 +157,12 @@ fun ValueBar(
 ) {
     val caps = state.capabilities
     val lens = state.selectedLens
+    val settings = state.settings
     @Composable
-    fun RowScope.Cell(kind: ValueKind, value: String, available: Boolean) {
+    fun RowScope.Cell(kind: ValueKind, value: String, available: Boolean, auto: Boolean = false) {
         ValueCell(
-            label = kind.label,
+            // "A" marks a value the camera is setting by itself.
+            label = if (auto) "${kind.label} A" else kind.label,
             value = value,
             chosen = open == kind,
             available = available,
@@ -177,27 +183,137 @@ fun ValueBar(
             verticalAlignment = Alignment.Top,
         ) {
             Cell(ValueKind.LENS, lens?.let { state.lensLabel(it) } ?: "--", state.visibleLenses.size > 1)
-            Cell(ValueKind.SPEED, formatShutter(state.settings.exposureTimeNs), caps.supportsManualShutter)
+            // With both handed over the camera's own meter runs, and only it knows the values.
+            val shutter = if (settings.autoExposure) state.liveExposureNs ?: settings.exposureTimeNs
+            else settings.exposureTimeNs
+            val iso = if (settings.autoExposure) state.liveIso ?: settings.iso else settings.iso
+            Cell(ValueKind.SPEED, formatShutter(shutter), caps.supportsManualShutter, settings.autoShutter)
             ValueCell(label = "IRIS", value = iris, chosen = false, available = false, onClick = null)
             if (wide) Counter(state, viewModel, Modifier.weight(1f))
-            Cell(ValueKind.ISO, state.settings.iso.toString(), caps.supportsManualIso)
-            Cell(ValueKind.WHITE, whiteBalanceLabel(state), true)
-            Cell(ValueKind.FOCUS, focusLabel(state), caps.supportsManualFocus)
-            if (wide) FormatBadge(state, viewModel, Modifier.padding(top = 10.dp))
+            Cell(ValueKind.ISO, iso.toString(), caps.supportsManualIso, settings.autoIso)
+            Cell(ValueKind.WHITE, whiteBalanceLabel(state), true, settings.whiteBalance == WhiteBalance.AUTO)
+            Cell(
+                ValueKind.FOCUS, focusLabel(state),
+                caps.supportsManualFocus || caps.hasAutoFocus, settings.autoFocus,
+            )
+            if (wide) {
+                FlipButton(state, viewModel)
+                TorchButton(state, viewModel)
+                FormatBadge(state, viewModel, Modifier.padding(top = 2.dp))
+            }
         }
         if (!wide) {
             Box(modifier = Modifier.fillMaxWidth()) {
-                // Spelled out: a bare gear here was too easy to miss.
-                Pill(
-                    text = "SETTINGS",
-                    selected = state.settingsOpen,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                    onClick = viewModel::openSettings,
-                )
+                FlipButton(state, viewModel, Modifier.align(Alignment.CenterStart))
                 Counter(state, viewModel, Modifier.align(Alignment.Center))
-                FormatBadge(state, viewModel, Modifier.align(Alignment.CenterEnd))
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TorchButton(state, viewModel)
+                    FormatBadge(state, viewModel)
+                }
             }
         }
+    }
+}
+
+/** A small drawing among the values that does one thing when tapped. */
+@Composable
+private fun BarIcon(
+    path: String,
+    description: String,
+    ink: Color,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) { LineIcon(path, if (enabled) ink else Color(0x55FFFFFF)) }
+}
+
+/** Turns to the phone's other side, and the lens last used there. */
+@Composable
+private fun FlipButton(state: CameraUiState, viewModel: CameraViewModel, modifier: Modifier = Modifier) {
+    val facing = state.selectedLens?.facing
+    val free = !state.busy && state.sequence == null && state.countdown == null
+    BarIcon(
+        path = ICON_FLIP,
+        description = "Front or back camera",
+        ink = Color.White,
+        enabled = free && state.visibleLenses.any { it.facing != facing },
+        modifier = modifier,
+        onClick = viewModel::flipCamera,
+    )
+}
+
+/** The lamp beside the lens, lit while this is yellow. */
+@Composable
+private fun TorchButton(state: CameraUiState, viewModel: CameraViewModel, modifier: Modifier = Modifier) {
+    BarIcon(
+        path = ICON_TORCH,
+        description = "Flashlight",
+        ink = if (state.settings.torch) TorchLit else Color.White,
+        enabled = state.capabilities.hasFlash,
+        modifier = modifier,
+        onClick = viewModel::toggleTorch,
+    )
+}
+
+/**
+ * Tiny marks at the edge of the screen beside the volume keys, saying what each one does: a ring
+ * for a photo, a red dot for recording. The keys are taken to be on the phone's right edge with
+ * up nearer the top, which is where most phones have them.
+ */
+@Composable
+fun KeyMarks(keys: VolumeKeys, rotation: Int, modifier: Modifier = Modifier) {
+    if (keys == VolumeKeys.OFF) return
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val inset = 7.dp.toPx()
+        val gap = 26.dp.toPx()
+        val radius = 3.5.dp.toPx()
+        val line = Stroke(1.5.dp.toPx())
+        val sideways = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        val middle = (if (sideways) size.width else size.height) * KEY_POSITION
+        // [along] runs down the phone's right edge from its top, wherever that edge now is.
+        fun at(along: Float): Offset = when (rotation) {
+            Surface.ROTATION_90 -> Offset(along, inset)
+            Surface.ROTATION_270 -> Offset(size.width - along, size.height - inset)
+            else -> Offset(size.width - inset, along)
+        }
+        val up = at(middle - gap)
+        val down = at(middle + gap)
+        listOf(up, down).forEach { drawCircle(Color(0x99000000), radius + 2.dp.toPx(), it) }
+        drawCircle(Color.White, radius, up, style = line)
+        if (keys == VolumeKeys.SPLIT) drawCircle(CinemaRed, radius, down)
+        else drawCircle(Color.White, radius, down, style = line)
+    }
+}
+
+/** How far down the phone's edge the volume keys are taken to sit. */
+private const val KEY_POSITION = 0.30f
+
+private val TorchLit = Color(0xFFFFD54A)
+
+/** The patch focus is following since it was tapped. */
+@Composable
+fun FocusMark(point: Pair<Float, Float>, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val half = 22.dp.toPx()
+        val centre = Offset(point.first * size.width, point.second * size.height)
+        drawRect(
+            color = Color.White,
+            topLeft = Offset(centre.x - half, centre.y - half),
+            size = Size(half * 2, half * 2),
+            style = Stroke(1.5.dp.toPx()),
+        )
+        drawCircle(Color.White, 1.5.dp.toPx(), centre)
     }
 }
 
@@ -281,12 +397,16 @@ private fun FormatBadge(state: CameraUiState, viewModel: CameraViewModel, modifi
 
 private fun whiteBalanceLabel(state: CameraUiState): String {
     val settings = state.settings
-    return if (settings.whiteBalance == WhiteBalance.CUSTOM) formatKelvin(settings.kelvin)
-    else formatKelvin(settings.whiteBalance.kelvin)
+    return when (settings.whiteBalance) {
+        WhiteBalance.CUSTOM -> formatKelvin(settings.kelvin)
+        WhiteBalance.AUTO -> "AUTO"
+        else -> formatKelvin(settings.whiteBalance.kelvin)
+    }
 }
 
 private fun focusLabel(state: CameraUiState): String = when {
-    state.settings.eyeFocus -> state.liveFocusDiopters?.let(::formatFocus) ?: "eye"
+    state.settings.autoFocus -> state.liveFocusDiopters?.let(::formatFocus)
+        ?: if (state.settings.eyeFocus) "eye" else "track"
     !state.capabilities.supportsManualFocus -> "fixed"
     else -> formatFocus(state.settings.focusDiopters)
 }
@@ -299,18 +419,28 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
     Box(modifier = modifier.fillMaxWidth().height(48.dp).background(StripGround)) {
         when (kind) {
             ValueKind.FOCUS -> Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                modifier = Modifier.fillMaxSize().padding(start = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("∞", color = Idle, fontSize = 13.sp)
                 val closest = caps.minFocusDistance
+                // While the lens is searching by itself the slider shows where it has got to, and
+                // moving it takes focus back.
+                val distance = if (settings.autoFocus) state.liveFocusDiopters ?: settings.focusDiopters
+                else settings.focusDiopters
                 ThinSlider(
-                    progress = if (closest > 0f) settings.focusDiopters / closest else 0f,
-                    enabled = caps.supportsManualFocus && !settings.eyeFocus,
+                    progress = if (closest > 0f) (distance / closest).coerceIn(0f, 1f) else 0f,
+                    enabled = caps.supportsManualFocus,
                     onProgress = { viewModel.setFocusDiopters(it * closest) },
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                 )
-                Text(if (closest > 0f) formatFocus(closest) else "--", color = Idle, fontSize = 13.sp)
+                Text(
+                    text = if (closest > 0f) formatFocus(closest) else "--",
+                    color = Idle,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                Chip("AUTO", settings.autoFocus, viewModel::setFocusAuto)
             }
             ValueKind.LENS -> Chips(
                 labels = state.visibleLenses.map { lens ->
@@ -326,9 +456,10 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
                 } else {
                     val stops = remember(range) { isoStops(range.lower, range.upper) }
                     Chips(
-                        labels = stops.map { it.toString() },
-                        selected = nearestStop(stops, settings.iso.toDouble()),
-                        onPick = { viewModel.setIso(stops[it]) },
+                        labels = stops.map { it.toString() } + "AUTO",
+                        selected = if (settings.autoIso) stops.size
+                        else nearestStop(stops, settings.iso.toDouble()),
+                        onPick = { if (it == stops.size) viewModel.setAutoIso() else viewModel.setIso(stops[it]) },
                     )
                 }
             }
@@ -339,9 +470,13 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
                 } else {
                     val stops = remember(range) { shutterStopsNs(range.lower, range.upper) }
                     Chips(
-                        labels = stops.map(::formatShutter),
-                        selected = nearestStop(stops, settings.exposureTimeNs.toDouble()),
-                        onPick = { viewModel.setExposureTime(stops[it]) },
+                        labels = stops.map(::formatShutter) + "AUTO",
+                        selected = if (settings.autoShutter) stops.size
+                        else nearestStop(stops, settings.exposureTimeNs.toDouble()),
+                        onPick = {
+                            if (it == stops.size) viewModel.setAutoShutter()
+                            else viewModel.setExposureTime(stops[it])
+                        },
                     )
                 }
             }
@@ -350,21 +485,25 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
                 val presets = caps.whiteBalancePresets
                 val kelvins = if (caps.supportsManualWhiteBalance) kelvinStops(2500, 10000) else emptyList()
                 val custom = settings.whiteBalance == WhiteBalance.CUSTOM
+                val adjust = if (caps.supportsManualWhiteBalance) listOf("ADJ") else emptyList()
+                val labels = presets.map { it.label } + adjust + kelvins.map(::formatKelvin) +
+                    (if (caps.supportsAutoWhiteBalance) listOf("AUTO") else emptyList())
+                val auto = if (caps.supportsAutoWhiteBalance) labels.lastIndex else -1
                 val selected = when {
                     state.whiteBalanceAdjust -> presets.size
+                    settings.whiteBalance == WhiteBalance.AUTO -> auto
                     custom -> presets.size + 1 + nearestStop(kelvins, settings.kelvin.toDouble())
                     else -> presets.indexOf(settings.whiteBalance)
                 }
                 Chips(
-                    labels = presets.map { it.label } +
-                        (if (caps.supportsManualWhiteBalance) listOf("ADJ") else emptyList()) +
-                        kelvins.map(::formatKelvin),
+                    labels = labels,
                     selected = selected,
                     onPick = { index ->
                         when {
+                            index == auto -> viewModel.setWhiteBalance(WhiteBalance.AUTO)
                             index < presets.size -> viewModel.setWhiteBalance(presets[index])
-                            index == presets.size -> viewModel.toggleWhiteBalanceAdjust()
-                            else -> viewModel.setKelvin(kelvins[index - presets.size - 1])
+                            index == presets.size && adjust.isNotEmpty() -> viewModel.toggleWhiteBalanceAdjust()
+                            else -> viewModel.setKelvin(kelvins[index - presets.size - adjust.size])
                         }
                     },
                 )
@@ -378,25 +517,27 @@ private fun Chips(labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
     // Opens with the chosen one in view rather than at the start of a long list.
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (selected - 3).coerceAtLeast(0))
     LazyRow(state = list, modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-        itemsIndexed(labels) { index, label ->
-            val on = index == selected
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .widthIn(min = 54.dp)
-                    .background(if (on) Color(0xFFE8E8E8) else Color.Transparent)
-                    .clickable { onPick(index) }
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    color = if (on) Color(0xFF111111) else Idle,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        }
+        itemsIndexed(labels) { index, label -> Chip(label, index == selected) { onPick(index) } }
+    }
+}
+
+@Composable
+private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxHeight()
+            .widthIn(min = 54.dp)
+            .background(if (on) Color(0xFFE8E8E8) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (on) Color(0xFF111111) else Idle,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
@@ -567,11 +708,7 @@ fun CinemaShutter(
     }
 }
 
-/**
- * Every mode one tap away. Resting while a run or a countdown is going. On its side Settings is the
- * last tab; upright the eight modes need the whole row to be wide enough to hit, so Settings sits
- * beside the timecode instead.
- */
+/** Every mode one tap away, with Settings as the last tab. Resting while a run or a countdown is going. */
 @Composable
 fun ModeBar(
     state: CameraUiState,

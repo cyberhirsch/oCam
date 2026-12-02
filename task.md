@@ -68,12 +68,26 @@
 Built, unit tests pass, not yet tested on a phone. Values across the top of the picture (lens, shutter,
 iris, ISO, white balance, focus), each opening a strip of presets; the mode and a running timecode in
 the middle; histogram and meter in the bottom corners; a tool row or column round a red shutter;
-every mode one tap away in a tab bar. Upright and on its side; Settings is the last tab on its side
-and a gear beside the timecode upright, where eight tabs need the whole row.
+every mode one tap away in a tab bar, with Settings as the last tab. Upright and on its side. Upright
+that makes nine tabs of about 40 dp each on a narrow phone.
 
-- The volume keys: up records (starts and stops the mode's run), down takes a photo. A photo cannot be
-  taken while a run's mode is chosen, so each key first moves to its own kind of mode and the next
-  press shoots. Settings also offer SHUTTER (either key) and OFF.
+- The volume keys: up takes a photo, down records (starts and stops the mode's run). A photo cannot
+  be taken while a run's mode is chosen, so each key first moves to its own kind of mode and the next
+  press shoots. Settings also offer SHUTTER (either key) and OFF. A ring and a red dot at the screen's
+  edge mark the two keys; they assume the keys are on the phone's right edge, 30% of the way down.
+- AUTO at the end of every scale. ISO and shutter both on AUTO is the camera's own meter. One of them
+  on AUTO is walked towards mid grey by this app's meter, since the camera sets both or neither.
+  White balance AUTO is the camera's. Focus AUTO follows an eye, or the frame where no face is found.
+- A tap puts focus on that patch and follows it as the camera moves: the patch is looked for in the
+  small copy of the frame five times a second, and the focus region is moved to it. A finger held
+  on the frame meters there and keeps that exposure until AUTO is tapped again.
+- A flashlight beside the format, and a front or back switch under the lens that goes to the lens
+  last used on that side (remembered until the app closes).
+- Test on a phone, first: whether one value on AUTO settles or swings, whether the followed patch
+  holds in a pan and on a moving subject, whether continuous focus obeys the region on this lens,
+  whether the exposure lock reads the held area, the torch with each lens, and where this phone's
+  volume keys really are.
+- A run takes AUTO off for as long as it lasts and puts exposure back afterwards; focus stays manual.
 - Test on a phone: the layout on a tall and a short screen, with a cutout, in both landscape turns;
   that the run label clears the values; that the preset strips scroll to the chosen value; how
   long a mode change to and from Photo takes, which is what the photo and record keys wait on.

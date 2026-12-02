@@ -71,6 +71,9 @@ private const val RACK_TIMEOUT_MS = 2_500L
 /** How many frames to give the meter to settle before taking its reading anyway. */
 private const val METERING_FRAME_LIMIT = 60
 
+/** Frames a meter pointed at a new place is given before its reading is believed. */
+private const val LOCK_SETTLE_FRAMES = 8
+
 /**
  * The most a frame to be merged may hold. Sums of it live on the Java heap, and it has to be read
  * and merged in the time of one frame, so a fifty megapixel sensor is asked for less than it has.
@@ -109,6 +112,8 @@ class CameraController(context: Context, private val listener: Listener) {
          * then on nothing moves them but the user.
          */
         fun onMeteredExposure(iso: Int, exposureTimeNs: Long)
+        /** The reading asked for by holding a finger on the frame, to be kept until changed. */
+        fun onExposureLocked(iso: Int, exposureTimeNs: Long)
         /** Autofocus found a subject while in manual focus; this is the distance it settled on. */
         fun onFocusRacked(diopters: Float)
         /** The face focus is following, or null when there is none to follow. */
@@ -179,6 +184,11 @@ class CameraController(context: Context, private val listener: Listener) {
     /** Whether the search now running was asked for by a tap, and so worth reporting on. */
     private var rackAnnounces = false
     private var meteringRegion: MeteringRectangle? = null
+    /** Where the meter looks while it runs, when a place was pointed out; the whole frame if not. */
+    private var exposureRegion: MeteringRectangle? = null
+    /** Whether the reading now being taken is to be held rather than only started from. */
+    private var lockAfterMeter = false
+    private var trackSentMs = 0L
     /** True until the meter has been read once; see [Listener.onMeteredExposure]. */
     private var metering = true
     private var meteringFrames = 0
@@ -352,6 +362,47 @@ class CameraController(context: Context, private val listener: Listener) {
     }
 
     /**
+     * Follow a point: the lens keeps searching around it, wherever it is moved to.
+     *
+     * @param moved whether this is the same point having moved, which is not worth a new request
+     *   every time, rather than a new point.
+     */
+    fun trackFocusAt(normalizedX: Float, normalizedY: Float, moved: Boolean) {
+        cameraHandler.post {
+            if (sequence != null || bracket != null || stack != null || panorama != null) return@post
+            val now = SystemClock.uptimeMillis()
+            if (moved && now - trackSentMs < 300L) return@post
+            trackSentMs = now
+            setMeteringPoint(normalizedX, normalizedY)
+        }
+    }
+
+    /** Forget where focus was pointed, so a search covers the frame again. */
+    fun clearFocusPoint() {
+        cameraHandler.post {
+            meteringRegion = null
+            subjectPoint = null
+            applyToPreview()
+        }
+    }
+
+    /** Meter one place and keep what the meter finds there. */
+    fun lockExposureAt(normalizedX: Float, normalizedY: Float) {
+        cameraHandler.post {
+            if (sequence != null || bracket != null || stack != null || panorama != null) return@post
+            if (!capabilities.supportsManualSensor) {
+                listener.onStatus("This lens cannot hold an exposure")
+                return@post
+            }
+            exposureRegion = regionAt(normalizedX, normalizedY, 0.1f)
+            lockAfterMeter = true
+            metering = true
+            meteringFrames = 0
+            applyToPreview()
+        }
+    }
+
+    /**
      * Let the lens search once and keep the distance it lands on. This is the only thing that
      * moves focus other than the slider: manual focus cannot search by itself, but it can be
      * told where to look - by a tap, or by the one look taken when a lens opens.
@@ -432,6 +483,8 @@ class CameraController(context: Context, private val listener: Listener) {
             // Every lens is read once as it opens: the last lens's exposure says nothing about
             // the light this one sees, and its colour balance is another sensor's.
             metering = true
+            lockAfterMeter = false
+            exposureRegion = null
             meteringFrames = 0
             lookedOnce = false
             reportedGains = null
@@ -738,10 +791,10 @@ class CameraController(context: Context, private val listener: Listener) {
         val caps = capabilities
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
 
-        // Exposure is set, not chosen. The exception is the opening frames, where the meter runs
-        // once so the sliders start from the light in the room, and a lens that cannot be told
-        // its sensitivity at all, where there is nothing else to do.
-        if (caps.supportsManualSensor && !metering) {
+        // Exposure is set, not chosen. The exceptions are the opening frames, where the meter runs
+        // once so the sliders start from the light in the room, a lens that cannot be told its
+        // sensitivity at all, and both values handed to the camera by name.
+        if (caps.supportsManualSensor && !metering && !current.autoExposure) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             caps.isoRange?.let { builder.set(CaptureRequest.SENSOR_SENSITIVITY, it.clamp(current.iso)) }
             caps.exposureTimeRange?.let { range ->
@@ -751,26 +804,34 @@ class CameraController(context: Context, private val listener: Listener) {
             }
         } else {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            exposureRegion?.takeIf { maxAeRegions > 0 }?.let {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it))
+            }
+        }
+
+        if (caps.hasFlash) {
+            builder.set(
+                CaptureRequest.FLASH_MODE,
+                if (current.torch) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF,
+            )
         }
 
         // Looking for faces costs nothing while nothing is being followed, so it is only asked
         // for while it is being used.
-        val following = current.eyeFocus && caps.supportsFaceFocus
+        val faces = current.eyeFocus && caps.supportsFaceFocus
+        val following = current.autoFocus && caps.hasAutoFocus
         if (caps.maxFaces > 0) {
             builder.set(
                 CaptureRequest.STATISTICS_FACE_DETECT_MODE,
-                if (following) caps.bestFaceDetectMode
+                if (faces) caps.bestFaceDetectMode
                 else CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF,
             )
         }
 
-        // Following an eye is the one thing that moves focus by itself, and only while it is
+        // Following an eye or a tapped point is what moves focus by itself, and only while it is
         // switched on: the lens stays on the subject rather than on a distance.
         if (following) {
-            builder.set(
-                CaptureRequest.CONTROL_AF_MODE,
-                CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-            )
+            builder.set(CaptureRequest.CONTROL_AF_MODE, autoAfMode)
             subjectRegion()?.takeIf { maxAfRegions > 0 }?.let {
                 builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
             }
@@ -903,7 +964,8 @@ class CameraController(context: Context, private val listener: Listener) {
                     af == CameraMetadata.CONTROL_AF_STATE_INACTIVE
                 if (settled) {
                     val ae = result.get(CaptureResult.CONTROL_AE_STATE)
-                    val exposureIsSet = capabilities.supportsManualSensor && !metering
+                    val exposureIsSet = capabilities.supportsManualSensor && !metering &&
+                        !settings.autoExposure
                     if (exposureIsSet || ae == null ||
                         ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED
                     ) {
@@ -946,7 +1008,7 @@ class CameraController(context: Context, private val listener: Listener) {
         // opened in ADJ, is the stand-in light until this first reading arrives.
         val awbMode = result.get(CaptureResult.CONTROL_AWB_MODE)
         val light = WhiteBalance.entries.firstOrNull {
-            it != WhiteBalance.CUSTOM && it.awbMode == awbMode
+            it != WhiteBalance.CUSTOM && it != WhiteBalance.AUTO && it.awbMode == awbMode
         }
         val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
         val transform = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)
@@ -970,12 +1032,19 @@ class CameraController(context: Context, private val listener: Listener) {
             ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED ||
             ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED ||
             meteringFrames > METERING_FRAME_LIMIT
-        if (!settled) return
+        // A meter just pointed somewhere new still says it has settled, about the old place.
+        if (!settled || (lockAfterMeter && meteringFrames < LOCK_SETTLE_FRAMES)) return
 
         val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: return
         val exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
         metering = false
-        listener.onMeteredExposure(iso, exposure)
+        if (lockAfterMeter) {
+            lockAfterMeter = false
+            exposureRegion = null
+            listener.onExposureLocked(iso, exposure)
+        } else {
+            listener.onMeteredExposure(iso, exposure)
+        }
     }
 
     /**
@@ -2015,7 +2084,13 @@ class CameraController(context: Context, private val listener: Listener) {
         apply: Boolean = true,
     ) {
         if (maxAfRegions <= 0 && maxAeRegions <= 0) return
-        val array = regionArray() ?: return
+        meteringRegion = regionAt(normalizedX, normalizedY, halfSize) ?: return
+        if (apply) applyToPreview()
+    }
+
+    /** A rectangle round a point of the picture, in the array the camera reads regions in. */
+    private fun regionAt(normalizedX: Float, normalizedY: Float, halfSize: Float): MeteringRectangle? {
+        val array = regionArray() ?: return null
 
         val (sensorX, sensorY) = viewToSensor(normalizedX, normalizedY)
         val halfWidth = (array.width() * halfSize).roundToInt().coerceAtLeast(1)
@@ -2028,8 +2103,7 @@ class CameraController(context: Context, private val listener: Listener) {
             (centerX + halfWidth).coerceIn(array.left + 1, array.right),
             (centerY + halfHeight).coerceIn(array.top + 1, array.bottom),
         )
-        meteringRegion = MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1)
-        if (apply) applyToPreview()
+        return MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1)
     }
 
     /** The preview is the sensor image rotated by [sensorOrientation]; undo that rotation. */
