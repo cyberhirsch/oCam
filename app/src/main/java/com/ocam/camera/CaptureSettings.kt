@@ -53,6 +53,11 @@ enum class WhiteBalance(val label: String, val kelvin: Int, val awbMode: Int) {
 data class CaptureSettings(
     val iso: Int = 400,
     val exposureTimeNs: Long = 1_000_000_000L / 60,
+    /**
+     * How long each frame lasts, for video, where the frames have to come at a steady rate. Zero
+     * for a photograph: a frame then lasts as long as its exposure and no longer.
+     */
+    val frameDurationNs: Long = 0L,
     /** Focus distance in diopters (1/m). 0 is infinity. */
     val focusDiopters: Float = 0f,
     /** While true, focus follows a face's eye instead of staying at [focusDiopters]. */

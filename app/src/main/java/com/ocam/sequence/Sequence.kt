@@ -21,12 +21,12 @@ enum class SequenceMode(
     val hint: String,
     /** Whether the frames are a fixed few at different exposures, rather than a run. */
     val bracket: Boolean = false,
-    /** Whether the frames are taken one at a time, each at a different focus. */
-    val stack: Boolean = false,
     /** Whether the frames are taken as the camera turns, to be laid side by side. */
     val panorama: Boolean = false,
     /** Whether each picture is one frame of a video, taken at an interval. */
     val timelapse: Boolean = false,
+    /** Whether the frames go straight into a video, as they come, with sound. */
+    val video: Boolean = false,
 ) {
     OFF("ONE", null, 0, false, 0L, "One photograph"),
     HDR(
@@ -34,11 +34,10 @@ enum class SequenceMode(
         "HDR: a few frames at different exposures, merged. Hold still, or use a tripod",
         bracket = true,
     ),
-    STACK(
-        "STACK", null, 0, false, 0L,
-        "Focus stack: from the distance focus is set to and further away. Set it on the nearest " +
-            "thing. On a tripod",
-        stack = true,
+    VIDEO(
+        "VIDEO", null, 0, false, 0L,
+        "Video: the shutter is an angle of the frame rate. Shutter to start and to stop",
+        video = true,
     ),
     PANO(
         "PANO", null, 0, false, 0L,
@@ -59,8 +58,8 @@ enum class SequenceMode(
     ),
     LAPSE(
         "LAPSE", Blend.AVERAGE, 0, false, 0L,
-        "Timelapse: one picture every interval, each the average of the light over its blur, " +
-            "written as a 30 fps video. On a tripod. Shutter to start and to stop",
+        "Timelapse: one picture every interval, each the average of the light over its shutter " +
+            "angle, written as a 30 fps video. On a tripod. Shutter to start and to stop",
         timelapse = true,
     ),
 }
@@ -81,14 +80,13 @@ data class SequenceOptions(
     val hdrKeepFrames: Boolean = false,
     /** Whether HDR writes a gain map for screens that can show more than paper can. */
     val ultraHdr: Boolean = true,
-    /** How many frames a focus stack takes. */
-    val stackFrames: Int = 9,
-    /** How many times further away than the distance set a stack ends, or 0 for infinity. */
-    val stackReach: Int = 2,
     /** How long a timelapse waits from one picture to the next. */
     val lapseSeconds: Int = 2,
-    /** How much of each interval a timelapse picture gathers light over, in percent; 0 is one frame. */
-    val lapseBlur: Int = 50,
+    /** How much of each interval a timelapse picture gathers light over, as a shutter angle. */
+    val lapseAngle: Float = 180f,
+    /** Frames a second of video, and how much of each the shutter is open for. */
+    val videoFps: Int = 24,
+    val videoAngle: Float = 180f,
 )
 
 /** The lengths a long exposure can be set to, in seconds. */
@@ -97,11 +95,7 @@ val LONG_EXPOSURE_SECONDS = listOf(2, 4, 8, 15, 30, 60)
 val HDR_FRAMES = listOf(3, 5)
 val HDR_SPREADS = listOf(1, 2, 3)
 
-val STACK_FRAMES = listOf(5, 9, 15, 25)
-val STACK_REACHES = listOf(2, 4, 8, 0)
-
-val LAPSE_SECONDS = listOf(1, 2, 5, 10, 30, 60)
-val LAPSE_BLURS = listOf(0, 25, 50, 100)
+val LAPSE_SECONDS = listOf(1, 2, 3, 5, 10, 15, 30, 60)
 
 /**
  * When each frame of a timelapse counts. A picture starts every [intervalNs] and gathers the frames

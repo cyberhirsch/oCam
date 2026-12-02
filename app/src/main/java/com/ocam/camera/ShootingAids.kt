@@ -6,7 +6,6 @@ package com.ocam.camera
  */
 data class ShootingAids(
     /** Edges that are in focus, marked on the preview. */
-    val peaking: Boolean = false,
     /** The preview replaced by bands of brightness, so exposure can be read off the subject. */
     val falseColor: Boolean = false,
     /** A horizon line that stays level with the world, not with the phone. */

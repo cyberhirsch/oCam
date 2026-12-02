@@ -1,6 +1,10 @@
 package com.ocam.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Matrix
@@ -69,10 +73,10 @@ import kotlin.math.roundToInt
 /** How often the preview is read back for the histogram and the clipping warning. */
 private const val SAMPLE_INTERVAL_MS = 200L
 
-/** While peaking or false colour is on: often enough to follow a focus pull. */
+/** While false colour is on: often enough to follow the light as it changes. */
 private const val OVERLAY_INTERVAL_MS = 90L
 
-/** The long side of the copy peaking and false colour are drawn from. */
+/** The long side of the copy false colour is drawn from. */
 private const val OVERLAY_SAMPLE_LONG_SIDE = 480
 
 /** How often, and how large, the preview is read back while looking for a QR code. */
@@ -93,13 +97,12 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
     var frame by remember { mutableStateOf(FrameStats.EMPTY) }
 
     // Nothing this app draws ever touches the preview pixels, so the only way to know what the
-    // frame contains is to read a small copy of it back a few times a second. Peaking and false
-    // colour are drawn from that copy, so while either is on it is read larger and more often.
-    val peaking = state.aids.peaking
+    // frame contains is to read a small copy of it back a few times a second. False colour
+    // is drawn from that copy, so while it is on it is read larger and more often.
     val falseColor = state.aids.falseColor
     val tracker = remember { PointTracker() }
-    LaunchedEffect(state.selectedLensId, peaking, falseColor) {
-        val overlays = peaking || falseColor
+    LaunchedEffect(state.selectedLensId, falseColor) {
+        val overlays = falseColor
         if (!overlays) frame = FrameStats(frame.luma, frame.exposureOffset)
         while (true) {
             delay(if (overlays) OVERLAY_INTERVAL_MS else SAMPLE_INTERVAL_MS)
@@ -116,7 +119,7 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
                 ?: continue
             val transform = if (overlays) view.getTransform(null) else null
             frame = withContext(Dispatchers.Default) {
-                analyseFrame(bitmap, peaking, falseColor, transform)
+                analyseFrame(bitmap, falseColor, transform)
             }
             viewModel.onMeter(frame.exposureOffset)
             // The same small copy is where the tapped patch is looked for, so focus can stay on
@@ -170,6 +173,23 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf<ValueKind?>(null) }
     val running = state.sequence != null
     LaunchedEffect(running) { if (running) open = null }
+    // The rate belongs to video and to a timelapse; it has nothing to show in any other mode.
+    LaunchedEffect(state.sequenceMode) { if (open == ValueKind.RATE) open = null }
+
+    // Sound is asked for when video is first chosen, not when the app starts. Refused, video
+    // still records, silently.
+    val context = LocalContext.current
+    val askForMicrophone = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {}
+    LaunchedEffect(state.sequenceMode) {
+        if (state.sequenceMode.video &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            askForMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
     val pick: (ValueKind) -> Unit = { open = if (open == it) null else it }
     val review: @Composable () -> Unit = { ReviewButton(state, viewModel) }
 
@@ -190,8 +210,11 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
                     PreviewArea(state, viewModel, frame, landscape, barHeight, { open = null }) {
                         textureView = it
                     }
-                    Column(modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().displayCutoutPadding()) {
-                        ValueBar(state, viewModel, open, pick, wide = true)
+                    Column(modifier = Modifier.align(Alignment.TopCenter)) {
+                        ValueBar(
+                            state, viewModel, open, pick, wide = true,
+                            inset = Modifier.statusBarsPadding().displayCutoutPadding(),
+                        )
                         open?.let { PresetStrip(state, viewModel, it) }
                     }
                     Scopes(
@@ -205,7 +228,7 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
                 )
                 ModeBar(
                     state, viewModel, vertical = true,
-                    modifier = Modifier.fillMaxHeight().background(ModeGround).safeDrawingPadding().width(92.dp),
+                    modifier = Modifier.fillMaxHeight().background(ModeGround).safeDrawingPadding().width(58.dp),
                 )
             }
         } else {
@@ -214,8 +237,11 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
                     PreviewArea(state, viewModel, frame, landscape, barHeight, { open = null }) {
                         textureView = it
                     }
-                    Column(modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().displayCutoutPadding()) {
-                        ValueBar(state, viewModel, open, pick, wide = false)
+                    Column(modifier = Modifier.align(Alignment.TopCenter)) {
+                        ValueBar(
+                            state, viewModel, open, pick, wide = false,
+                            inset = Modifier.statusBarsPadding().displayCutoutPadding(),
+                        )
                         open?.let { PresetStrip(state, viewModel, it) }
                     }
                     Scopes(state, frame, Modifier.align(Alignment.BottomCenter).padding(10.dp))
@@ -368,7 +394,8 @@ private fun CameraPreview(
             }
 
             // The picture being built replaces the live frame, at the frame's own scale.
-            state.sequence?.let {
+            // A video is the live frame itself, so there is nothing to lay over it.
+            state.sequence?.takeIf { !it.mode.video }?.let {
                 SequenceOverlay(it, viewModel::toggleSequenceHold, Modifier.fillMaxSize(), labelTop)
             }
 

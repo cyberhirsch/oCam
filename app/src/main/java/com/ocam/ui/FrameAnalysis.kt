@@ -2,7 +2,6 @@ package com.ocam.ui
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -12,14 +11,6 @@ const val HISTOGRAM_BINS = 48
 /** Mid grey, as a linear reflectance: what a meter calls "correctly exposed". */
 private const val MID_GREY = 0.18
 
-/** Edge strength below this is noise, however sharp the rest of the frame is. */
-private const val PEAKING_FLOOR = 60
-
-/** Peaking marks this share of the frame at most: the edges that are sharpest, not all edges. */
-private const val PEAKING_SHARE = 0.04
-
-private val PEAKING_INK = 0xFFFF3B30.toInt()
-
 /**
  * What the frame currently looks like, measured rather than guessed.
  *
@@ -28,7 +19,7 @@ private val PEAKING_INK = 0xFFFF3B30.toInt()
  * what makes a histogram possible at all - at the cost of being a sample rather than every pixel
  * of every frame.
  *
- * [overlay] is drawn over the preview when peaking or false colour is on. It is in the buffer's
+ * [overlay] is drawn over the preview when false colour is on. It is in the buffer's
  * own coordinates, as the sample was read; [overlayTransform] is the view's transform at that
  * moment, which carries it onto the screen the same way the preview is carried.
  */
@@ -52,7 +43,6 @@ private val LINEAR = DoubleArray(256) { value ->
 
 fun analyseFrame(
     bitmap: Bitmap,
-    peaking: Boolean = false,
     falseColor: Boolean = false,
     transform: Matrix? = null,
 ): FrameStats {
@@ -83,13 +73,9 @@ fun analyseFrame(
     val mean = linearSum / pixels.size
     val offset = if (mean > 0.0) (ln(mean / MID_GREY) / ln(2.0)).toFloat().coerceIn(-6f, 6f) else -6f
 
-    if (!peaking && !falseColor) return FrameStats(histogram, offset)
+    if (!falseColor) return FrameStats(histogram, offset)
 
-    val overlay = IntArray(pixels.size)
-    if (falseColor) {
-        for (i in luma.indices) overlay[i] = falseColorOf(luma[i])
-    }
-    if (peaking) markEdges(luma, width, height, overlay)
+    val overlay = IntArray(pixels.size) { falseColorOf(luma[it]) }
 
     val image = Bitmap.createBitmap(overlay, width, height, Bitmap.Config.ARGB_8888)
     return FrameStats(histogram, offset, image, transform)
@@ -112,43 +98,5 @@ private fun falseColorOf(value: Int): Int {
             val grey = value * 3 / 4
             (0xFF shl 24) or (grey shl 16) or (grey shl 8) or grey
         }
-    }
-}
-
-/**
- * Sobel edge strength on luma, marking the strongest edges. The threshold follows the frame: a
- * soft frame marks little, a crisp one marks only its crispest edges, so the marks are always
- * where focus is rather than wherever there is texture.
- */
-private fun markEdges(luma: IntArray, width: Int, height: Int, overlay: IntArray) {
-    if (width < 3 || height < 3) return
-    val strength = IntArray(luma.size)
-    val counts = IntArray(1021)
-    for (y in 1 until height - 1) {
-        val row = y * width
-        for (x in 1 until width - 1) {
-            val i = row + x
-            val gx = (luma[i - width + 1] + 2 * luma[i + 1] + luma[i + width + 1]) -
-                (luma[i - width - 1] + 2 * luma[i - 1] + luma[i + width - 1])
-            val gy = (luma[i + width - 1] + 2 * luma[i + width] + luma[i + width + 1]) -
-                (luma[i - width - 1] + 2 * luma[i - width] + luma[i - width + 1])
-            val magnitude = ((abs(gx) + abs(gy)) / 2).coerceAtMost(1020)
-            strength[i] = magnitude
-            counts[magnitude]++
-        }
-    }
-
-    // The strength above which only the sharpest share of the frame lies.
-    val allowed = (luma.size * PEAKING_SHARE).toInt()
-    var above = 0
-    var threshold = 1020
-    while (threshold > PEAKING_FLOOR && above + counts[threshold] <= allowed) {
-        above += counts[threshold]
-        threshold--
-    }
-    threshold = threshold.coerceAtLeast(PEAKING_FLOOR)
-
-    for (i in strength.indices) {
-        if (strength[i] > threshold) overlay[i] = PEAKING_INK
     }
 }

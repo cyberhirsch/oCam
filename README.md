@@ -110,7 +110,7 @@ reason, including running out of memory on a large still, the photograph is writ
 rather than not at all.
 
 **Many frames, one picture.** The button beside the file format moves the shutter between
-`ONE`, `HDR`, `STACK`, `PANO`, `PAINT`, `LONG` and `TRAIL`. In the last three a press starts taking frames at the ISO,
+`ONE`, `HDR`, `VIDEO`, `PANO`, `PAINT`, `LONG`, `TRAIL` and `LAPSE`. In the last three a press starts taking frames at the ISO,
 shutter, focus and white balance already set, and the picture being built replaces the live
 frame while it happens.
 
@@ -141,14 +141,16 @@ screen with the range shows those parts brighter, and everything else sees an or
 gain treats the camera's frames as sRGB, so it is an estimate of the light rather than a measurement,
 and it is not graded by the film simulation. `KEEP HDR FRAMES` also writes each exposure, ungraded.
 
-**Focus stack.** Set focus on the nearest thing and press in `STACK`. The lens steps from there to
-two, four or eight times as far, or to infinity, taking 5 to 25 frames evenly spaced in diopters, and
-waits to arrive at each one. A lens changes its field of view as it focuses, so each frame is lined
-up with the last, and through Laplacian pyramids each point then keeps the detail of the frame that
-was sharpest there. Frames are merged as they arrive and the next waits for that, so memory does not
-grow with their number and a stack takes seconds per frame. It wants a tripod and a subject that
-stays still: alignment removes what the lens does, not what the subject does. A press during the
-stack stops it and writes what it has.
+**Video.** `VIDEO` records the preview's frame as an H.264 MP4 with sound, at 4K where the lens
+keeps up with the frame rate and 1080p where it does not. Two values change: the shutter is an
+angle, 11.25° to 360°, of which 180° is half of each frame, and `FPS` beside it sets 24, 25, 30, 50
+or 60 frames a second. The time the angle comes to is shown beside the slider. Focus, ISO and white
+balance stay as set or go on following, and can be changed while it records. The film simulation is
+on the preview only; the file is not graded.
+
+**Timelapse.** `LAPSE` takes one picture every interval, set with `EVERY`, and writes them as a
+30 fps MP4. Its shutter is an angle too, of the interval: at 180° and two seconds, each picture is
+the average of the light over one second, which is shown beside the slider.
 
 **Panorama.** Press in `PANO` and turn on the spot, sideways, with the phone held either way up. A
 frame is kept each time the camera has turned by four tenths of what a frame takes in, as the motion
@@ -316,8 +318,7 @@ sequence/
   ExposureFusion    the HDR blend and its gain map; no Android in it, and tested
   BracketRun        one bracket: frames in, one picture or Ultra HDR file out
   ImageAligner      lines two pictures up; no Android in it, and tested
-  FocusStack        sharp front to back, merged frame by frame; no Android in it, and tested
-  StackRun          one focus stack: frames in, one picture out
+  ShutterAngle      degrees to time and back, for video and timelapse; no Android in it, and tested
   Panorama          the cylinder, the seams and the canvas; no Android in it, and tested
   PanoramaRun       one sweep: frames to the cache as it turns, one picture out when it stops
 io/

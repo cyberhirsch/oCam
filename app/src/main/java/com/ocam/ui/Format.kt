@@ -15,6 +15,13 @@ fun formatShutter(nanos: Long): String {
     }
 }
 
+/** A length of time that is never a fraction: "0.5s", "1.3s", "45s". */
+fun formatSeconds(nanos: Long): String {
+    val seconds = nanos / 1_000_000_000.0
+    return if (seconds >= 10.0) "${seconds.roundToInt()}s" else String.format(Locale.US, "%.2fs", seconds)
+        .replace(Regex("0s$"), "s")
+}
+
 fun formatFocus(diopters: Float): String {
     if (diopters <= 0.05f) return "∞"
     val meters = 1f / diopters

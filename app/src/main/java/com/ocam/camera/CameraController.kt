@@ -21,10 +21,14 @@ import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import android.view.Surface
 import com.ocam.io.PhotoStore
@@ -39,11 +43,12 @@ import com.ocam.sequence.SequenceOptions
 import com.ocam.sequence.SequencePlan
 import com.ocam.sequence.SequenceProgress
 import com.ocam.sequence.SequenceRun
-import com.ocam.sequence.StackPlan
-import com.ocam.sequence.StackRun
 import com.ocam.sequence.bracketExposure
 import com.ocam.sequence.bracketStops
-import com.ocam.sequence.stackDistances
+import com.ocam.sequence.framePeriodNs
+import java.io.File
+import java.io.FileDescriptor
+import java.io.RandomAccessFile
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -82,12 +87,6 @@ private const val MAX_MERGE_PIXELS = 13_000_000L
 
 /** A merged stream slower than this would leave gaps in moving light. */
 private const val MERGE_FRAME_DURATION_NS = 100_000_000L
-
-/** How long a lens gets to reach the next distance of a stack before the frame is taken anyway. */
-private const val STACK_SETTLE_MS = 700L
-
-/** Results to see at a new distance, so that a lens yet to start moving is not taken as settled. */
-private const val STACK_SETTLE_FRAMES = 2
 
 /** A shutter longer than this smears a sweep of a panorama. */
 private const val SWEEP_BLUR_NS = 33_000_000L
@@ -128,7 +127,15 @@ class CameraController(context: Context, private val listener: Listener) {
     private enum class State { PREVIEW, WAIT_FOCUS, WAIT_PRECAPTURE, WAIT_EXPOSURE, CAPTURING }
 
     /** One attempt at a set of output streams: null means "do not ask for this one". */
-    private data class StreamPlan(val still: Size?, val raw: Size?, val merge: Size? = null)
+    private data class StreamPlan(
+        val still: Size?,
+        val raw: Size?,
+        val merge: Size? = null,
+        val video: Size? = null,
+    )
+
+    /** A video being recorded: what writes it, where to, and since when. */
+    private class VideoTake(val recorder: MediaRecorder, val file: PhotoStore.VideoFile, val startedMs: Long)
 
     private val appContext = context.applicationContext
     private val manager = appContext.getSystemService(CameraManager::class.java)
@@ -163,6 +170,12 @@ class CameraController(context: Context, private val listener: Listener) {
     private var configuredStillFormat: Int? = null
     private var rawReader: ImageReader? = null
     private var mergeReader: ImageReader? = null
+    /** Where video frames go. It outlives each recording, because a session cannot grow a stream. */
+    private var recorderSurface: Surface? = null
+    private var videoSize: Size? = null
+    private var take: VideoTake? = null
+    private var recordBuilder: CaptureRequest.Builder? = null
+    private var fpsRanges: List<Range<Int>> = emptyList()
     private var openLens: Lens? = null
     private var streamPlans: List<StreamPlan> = emptyList()
     private var planIndex = 0
@@ -238,12 +251,6 @@ class CameraController(context: Context, private val listener: Listener) {
     /** The bracket being taken, as each thread sees it, like the run above. */
     private var bracket: BracketRun? = null
     @Volatile private var mergingBracket: BracketRun? = null
-    /** The stack being taken, as each thread sees it, and how far along the lens is. */
-    private var stack: StackRun? = null
-    @Volatile private var mergingStack: StackRun? = null
-    private var stackIndex = 0
-    private var stackFramesSeen = 0
-    private var stackShotSent = false
     /** The panorama being swept, as each thread sees it. */
     private var panorama: PanoramaRun? = null
     @Volatile private var mergingPanorama: PanoramaRun? = null
@@ -302,7 +309,15 @@ class CameraController(context: Context, private val listener: Listener) {
                 reconfigureForFormat()
                 return@post
             }
-            if (!capturing) applyToPreview()
+            // A frame rate the size in use cannot keep up with needs a smaller size, and so a
+            // session of its own.
+            if (!capturing && sequenceMode.video && session != null && videoSize != null &&
+                characteristics?.videoSize(videoFps()) != videoSize
+            ) {
+                reconfigureForFormat()
+                return@post
+            }
+            if (!capturing || take != null) applyToPreview()
         }
     }
 
@@ -316,12 +331,19 @@ class CameraController(context: Context, private val listener: Listener) {
      */
     fun setSequenceMode(mode: SequenceMode) {
         cameraHandler.post {
-            val rebuild = (mode == SequenceMode.OFF) != (sequenceMode == SequenceMode.OFF)
+            val rebuild = streamsFor(mode) != streamsFor(sequenceMode)
             sequenceMode = mode
             // The sensor needs a moment to say anything, so it starts before the shutter is pressed.
             pose.holdMotion(mode.panorama)
             if (rebuild && device != null) reconfigureForFormat()
         }
+    }
+
+    /** A photograph, a video and frames to merge each want a session with different streams. */
+    private fun streamsFor(mode: SequenceMode): Int = when {
+        mode == SequenceMode.OFF -> 0
+        mode.video -> 1
+        else -> 2
     }
 
     fun startSequence(options: SequenceOptions) {
@@ -332,7 +354,7 @@ class CameraController(context: Context, private val listener: Listener) {
     fun stopSequence() {
         cameraHandler.post {
             endRun()
-            endStack()
+            endVideo()
             endPanorama()
         }
     }
@@ -351,7 +373,7 @@ class CameraController(context: Context, private val listener: Listener) {
      */
     fun rackFocusAt(normalizedX: Float, normalizedY: Float) {
         cameraHandler.post {
-            if (sequence != null || bracket != null || stack != null || panorama != null) return@post
+            if (sequence != null || bracket != null || panorama != null) return@post
             if (!capabilities.hasAutoFocus) {
                 listener.onStatus("This lens cannot search for focus")
                 return@post
@@ -369,7 +391,7 @@ class CameraController(context: Context, private val listener: Listener) {
      */
     fun trackFocusAt(normalizedX: Float, normalizedY: Float, moved: Boolean) {
         cameraHandler.post {
-            if (sequence != null || bracket != null || stack != null || panorama != null) return@post
+            if (sequence != null || bracket != null || panorama != null) return@post
             val now = SystemClock.uptimeMillis()
             if (moved && now - trackSentMs < 300L) return@post
             trackSentMs = now
@@ -389,7 +411,7 @@ class CameraController(context: Context, private val listener: Listener) {
     /** Meter one place and keep what the meter finds there. */
     fun lockExposureAt(normalizedX: Float, normalizedY: Float) {
         cameraHandler.post {
-            if (sequence != null || bracket != null || stack != null || panorama != null) return@post
+            if (sequence != null || bracket != null || panorama != null) return@post
             if (!capabilities.supportsManualSensor) {
                 listener.onStatus("This lens cannot hold an exposure")
                 return@post
@@ -490,7 +512,12 @@ class CameraController(context: Context, private val listener: Listener) {
             reportedGains = null
             reportedTransform = null
             openLens = lens
-            previewSize = choosePreviewSize(map.getOutputSizes(SurfaceTexture::class.java), stillSize)
+            fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.toList().orEmpty()
+            previewSize = choosePreviewSize(
+                map.getOutputSizes(SurfaceTexture::class.java),
+                framedBy(chars, stillSize),
+            )
             streamPlans = buildStreamPlans(chars, stillSize, rawSize)
             planIndex = 0
 
@@ -526,8 +553,8 @@ class CameraController(context: Context, private val listener: Listener) {
     private fun closeInternal() {
         // A run cut short by the app going away is still a picture: it is written, not dropped.
         endRun()
+        endVideo()
         endBracket()
-        endStack()
         endPanorama()
         savingRun = null
         cameraHandler.removeCallbacks(convergenceTimeout)
@@ -560,6 +587,9 @@ class CameraController(context: Context, private val listener: Listener) {
         rawReader = null
         runCatching { mergeReader?.close() }
         mergeReader = null
+        runCatching { recorderSurface?.release() }
+        recorderSurface = null
+        videoSize = null
     }
 
     private val deviceCallback = object : CameraDevice.StateCallback() {
@@ -591,6 +621,13 @@ class CameraController(context: Context, private val listener: Listener) {
         stillMax: Size?,
         rawMax: Size?,
     ): List<StreamPlan> {
+        if (sequenceMode.video) {
+            // The largest size that keeps up with the frame rate first, then the smaller ones.
+            val sizes = characteristics.videoSizes()
+            val wanted = characteristics.videoSize(videoFps())
+            return sizes.dropWhile { it != wanted }.map { StreamPlan(null, null, null, it) } +
+                StreamPlan(null, null)
+        }
         if (sequenceMode != SequenceMode.OFF) {
             return mergeSizes(characteristics, stillMax).map { StreamPlan(null, null, it) } +
                 StreamPlan(null, null)
@@ -668,10 +705,15 @@ class CameraController(context: Context, private val listener: Listener) {
         }
 
         try {
+            plan.video?.let { size ->
+                recorderSurface = MediaCodec.createPersistentInputSurface().also { prime(it, size) }
+                videoSize = size
+            }
             val outputs = mutableListOf(OutputConfiguration(preview))
             stillReader?.let { outputs += OutputConfiguration(it.surface) }
             rawReader?.let { outputs += OutputConfiguration(it.surface) }
             mergeReader?.let { outputs += OutputConfiguration(it.surface) }
+            recorderSurface?.let { outputs += OutputConfiguration(it) }
             camera.createCaptureSession(
                 SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
@@ -694,9 +736,28 @@ class CameraController(context: Context, private val listener: Listener) {
         previewBuilder = null
         val stillFormat = settings.format.stillFormat ?: ImageFormat.JPEG
         val stillSize = chars.stillSize(stillFormat) ?: chars.jpegSize()
+        // A video is wider than a photograph, and the preview has to show the frame being taken.
+        val framed = stillSize?.let { framedBy(chars, it) }
+        val wanted = framed?.let {
+            choosePreviewSize(chars.streamMap()?.getOutputSizes(SurfaceTexture::class.java), it)
+        }
+        if (wanted != null && wanted != previewSize) {
+            previewSize = wanted
+            currentTexture?.setDefaultBufferSize(wanted.width, wanted.height)
+        }
         streamPlans = buildStreamPlans(chars, stillSize, chars.rawSize())
         planIndex = 0
         configureCurrentPlan()
+    }
+
+    /** The size whose proportions the preview takes: the video's in video, the photograph's otherwise. */
+    private fun framedBy(chars: CameraCharacteristics, stillSize: Size): Size =
+        if (sequenceMode.video) chars.videoSize(videoFps()) ?: stillSize else stillSize
+
+    /** Frames a second, as the settings have it; thirty until video has set one. */
+    private fun videoFps(): Int {
+        val frame = settings.frameDurationNs
+        return if (frame > 0L) (1_000_000_000.0 / frame).roundToInt() else 30
     }
 
     private fun tryNextPlan() {
@@ -742,7 +803,8 @@ class CameraController(context: Context, private val listener: Listener) {
         }
         rawReader?.let { append(", raw ${it.width}x${it.height}") }
         mergeReader?.let { append(", merge ${it.width}x${it.height}") }
-        if (stillReader == null && rawReader == null && mergeReader == null) {
+        videoSize?.let { append(", video ${it.width}x${it.height}") }
+        if (stillReader == null && rawReader == null && mergeReader == null && videoSize == null) {
             append(", no capture stream")
         }
         append(" (plan ${planIndex + 1} of ${streamPlans.size})")
@@ -774,8 +836,9 @@ class CameraController(context: Context, private val listener: Listener) {
 
     private fun applyToPreview() {
         // The running request carries the frames being merged; a preview request would stop them.
-        if (sequence != null || bracket != null || stack != null || panorama != null) return
-        val builder = previewBuilder ?: return
+        if (sequence != null || bracket != null || panorama != null) return
+        // A video takes changes as it runs, through the request that also feeds the recorder.
+        val builder = (if (take != null) recordBuilder else previewBuilder) ?: return
         val active = session ?: return
         applySettings(builder)
         runCatching { active.setRepeatingRequest(builder.build(), previewCallback, cameraHandler) }
@@ -798,12 +861,18 @@ class CameraController(context: Context, private val listener: Listener) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             caps.isoRange?.let { builder.set(CaptureRequest.SENSOR_SENSITIVITY, it.clamp(current.iso)) }
             caps.exposureTimeRange?.let { range ->
+                // For video a frame lasts what the frame rate says, and the shutter fits inside it.
+                val frame = current.frameDurationNs
                 val exposure = range.clamp(current.exposureTimeNs)
+                    .let { if (frame > 0L) minOf(it, frame) else it }
                 builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
-                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, exposure)
+                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, if (frame > 0L) frame else exposure)
             }
         } else {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            fpsRange(current.frameDurationNs)?.let {
+                builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+            }
             exposureRegion?.takeIf { maxAeRegions > 0 }?.let {
                 builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it))
             }
@@ -895,6 +964,14 @@ class CameraController(context: Context, private val listener: Listener) {
                 CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON,
             )
         }
+    }
+
+    /** The rate the camera's own meter is held to: exactly the one asked for where it has it. */
+    private fun fpsRange(frameNs: Long): Range<Int>? {
+        if (frameNs <= 0L) return null
+        val fps = (1_000_000_000.0 / frameNs).roundToInt()
+        return fpsRanges.filter { it.lower <= fps && fps <= it.upper }
+            .minWithOrNull(compareBy({ it.upper - it.lower }, { it.upper - fps }))
     }
 
     /**
@@ -1200,6 +1277,10 @@ class CameraController(context: Context, private val listener: Listener) {
      */
     private fun startRun(options: SequenceOptions) {
         if (capturing || sequenceMode == SequenceMode.OFF) return
+        if (sequenceMode.video) {
+            startVideo()
+            return
+        }
         val camera = device
         val active = session
         val preview = previewSurface
@@ -1224,10 +1305,6 @@ class CameraController(context: Context, private val listener: Listener) {
             startBracket(options, camera, active, reader)
             return
         }
-        if (sequenceMode.stack) {
-            startStack(options, reader)
-            return
-        }
         if (sequenceMode.panorama) {
             startPanorama(camera, active, preview, reader)
             return
@@ -1248,7 +1325,7 @@ class CameraController(context: Context, private val listener: Listener) {
             sensorOrientation = sensorOrientation,
             mirrored = facing == CameraCharacteristics.LENS_FACING_FRONT,
             lapseIntervalNs = options.lapseSeconds * 1_000_000_000L,
-            lapseBlurNs = options.lapseSeconds * 1_000_000_000L * options.lapseBlur / 100,
+            lapseBlurNs = (options.lapseSeconds * 1_000_000_000L * (options.lapseAngle / 360.0)).toLong(),
         )
         val run = try {
             SequenceRun(
@@ -1312,6 +1389,155 @@ class CameraController(context: Context, private val listener: Listener) {
             }
             whenWritten(run)
         }
+    }
+
+    /**
+     * A recorder set up for one take. The same call, pointed at a file nobody keeps, is what gives
+     * the surface its size before a session is built on it.
+     */
+    private fun newRecorder(
+        surface: Surface,
+        size: Size,
+        fps: Int,
+        output: FileDescriptor,
+        orientation: Int,
+        sound: Boolean,
+    ): MediaRecorder {
+        @Suppress("DEPRECATION")
+        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(appContext)
+        else MediaRecorder()
+        return recorder.apply {
+            if (sound) setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+            setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            setOutputFile(output)
+            setVideoSize(size.width, size.height)
+            setVideoFrameRate(fps)
+            // A quarter of a bit a pixel: about 50 Mbit/s for 4K at 24, 12 for 1080p.
+            setVideoEncodingBitRate(
+                (size.width.toLong() * size.height * fps / 4).coerceIn(4_000_000L, 100_000_000L).toInt()
+            )
+            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            if (sound) {
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(48_000)
+                setAudioEncodingBitRate(192_000)
+                setAudioChannels(2)
+            }
+            setOrientationHint(orientation)
+            setInputSurface(surface)
+        }
+    }
+
+    private fun prime(surface: Surface, size: Size) {
+        val scratch = File(appContext.cacheDir, "recorder-prime.mp4")
+        try {
+            RandomAccessFile(scratch, "rw").use { file ->
+                newRecorder(surface, size, 30, file.fd, 0, sound = false).apply {
+                    try {
+                        prepare()
+                    } finally {
+                        release()
+                    }
+                }
+            }
+        } finally {
+            scratch.delete()
+        }
+    }
+
+    /**
+     * Record what the preview shows. Unlike a run of frames to merge, nothing is held still: focus
+     * and exposure go on being whatever they are set to, or follow if they were following.
+     */
+    private fun startVideo() {
+        val camera = device
+        val active = session
+        val preview = previewSurface
+        val surface = recorderSurface
+        val size = videoSize
+        if (camera == null || active == null || preview == null || surface == null || size == null) {
+            listener.onError("This lens gave no stream to record")
+            return
+        }
+        val sound = appContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        var file: PhotoStore.VideoFile? = null
+        var recorder: MediaRecorder? = null
+        try {
+            file = PhotoStore.newVideo(
+                appContext, PhotoStore.newBaseName(System.currentTimeMillis()) + ".mp4",
+            )
+            recorder = newRecorder(surface, size, videoFps(), file.descriptor, outputOrientation(), sound)
+            recorder.prepare()
+            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            builder.addTarget(preview)
+            builder.addTarget(surface)
+            applySettings(builder)
+            active.setRepeatingRequest(builder.build(), previewCallback, cameraHandler)
+            recorder.start()
+            recordBuilder = builder
+            take = VideoTake(recorder, file, SystemClock.elapsedRealtime())
+            capturing = true
+            if (!sound) listener.onStatus("Recording without sound: the microphone is not allowed")
+            videoTick.run()
+        } catch (e: Exception) {
+            Log.e(TAG, "Cannot start recording", e)
+            runCatching { recorder?.release() }
+            file?.discard()
+            resumePreview()
+            listener.onError("Cannot record: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** The counter on screen, while a video runs. */
+    private val videoTick = object : Runnable {
+        override fun run() {
+            val running = take ?: return
+            listener.onSequence(
+                SequenceProgress(
+                    mode = SequenceMode.VIDEO,
+                    frames = 0,
+                    exposedNs = (SystemClock.elapsedRealtime() - running.startedMs) * 1_000_000L,
+                    targetNs = null,
+                    paused = false,
+                    picture = null,
+                    sensorOrientation = sensorOrientation,
+                    mirrored = facing == CameraCharacteristics.LENS_FACING_FRONT,
+                    holds = false,
+                )
+            )
+            cameraHandler.postDelayed(this, 200L)
+        }
+    }
+
+    /** Close the file and go back to the preview. */
+    private fun endVideo() {
+        val running = take ?: return
+        take = null
+        recordBuilder = null
+        cameraHandler.removeCallbacks(videoTick)
+        listener.onCaptureBusy(true)
+        // A recorder that was given no frame at all has nothing to close, and says so by throwing.
+        val written = try {
+            running.recorder.stop()
+            true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "The recording held nothing", e)
+            false
+        }
+        runCatching { running.recorder.release() }
+        resumePreview()
+        listener.onSequence(null)
+        if (written) {
+            runCatching { running.file.commit() }
+                .onSuccess { listener.onStatus("Saved ${running.file.name}") }
+                .onFailure { listener.onError("The video could not be saved") }
+        } else {
+            running.file.discard()
+            listener.onStatus("Too short to keep")
+        }
+        finishCapture()
     }
 
     /** Let go of the shutter, once the run that was holding it is in the files. */
@@ -1451,194 +1677,6 @@ class CameraController(context: Context, private val listener: Listener) {
     }
 
     /**
-     * A frame at each distance, nearest first. Unlike a bracket this cannot be sent as a burst: a lens
-     * takes its time to move, and has to be seen to have arrived before each frame is taken. The
-     * preview keeps running meanwhile, so the sweep of focus can be watched.
-     */
-    private fun startStack(options: SequenceOptions, reader: ImageReader) {
-        if (!capabilities.supportsManualFocus) {
-            listener.onError("This lens cannot be told where to focus")
-            return
-        }
-        val current = settings
-        val near = current.focusDiopters.coerceIn(0f, capabilities.minFocusDistance)
-        val distances = stackDistances(near, options.stackFrames, options.stackReach)
-        if (distances.isEmpty()) {
-            listener.onStatus("Focus is at infinity: set it on the nearest thing first")
-            return
-        }
-        val run = try {
-            StackRun(
-                context = appContext,
-                width = reader.width,
-                height = reader.height,
-                plan = StackPlan(
-                    baseName = PhotoStore.newBaseName(System.currentTimeMillis()),
-                    orientation = outputOrientation(),
-                    pose = if (current.recordPose) pose.current() else Pose.NONE,
-                    iso = capabilities.isoRange?.clamp(current.iso) ?: current.iso,
-                    exposureNs = capabilities.exposureTimeRange?.clamp(current.exposureTimeNs)
-                        ?: current.exposureTimeNs,
-                    distances = distances,
-                    sensorOrientation = sensorOrientation,
-                    mirrored = facing == CameraCharacteristics.LENS_FACING_FRONT,
-                ),
-                film = { film },
-                onProgress = listener::onSequence,
-                onSaved = { listener.onStatus("Saved $it") },
-                onProblem = listener::onError,
-            )
-        } catch (e: OutOfMemoryError) {
-            Log.e(TAG, "No room for a stack at ${reader.width}x${reader.height}", e)
-            listener.onError("Not enough memory to merge frames this size")
-            return
-        }
-        stack = run
-        mergingStack = run
-        capturing = true
-        stackIndex = 0
-        mergeHandler.post { run.publish() }
-        moveToNextFocus()
-    }
-
-    /** One request for a stack's frames: everything as set, except where the lens is told to be. */
-    private fun stackRequest(template: Int, distance: Float, tag: Any): CaptureRequest.Builder? {
-        val camera = device ?: return null
-        return camera.createCaptureRequest(template).apply {
-            applySettings(this)
-            set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-            set(CaptureRequest.LENS_FOCUS_DISTANCE, distance)
-            set(
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
-            )
-            setTag(tag)
-        }
-    }
-
-    private fun moveToNextFocus() {
-        val run = stack ?: return
-        val active = session
-        val preview = previewSurface
-        val distance = run.plan.distances.getOrNull(stackIndex)
-        if (active == null || preview == null || distance == null) {
-            endStack()
-            return
-        }
-        stackFramesSeen = 0
-        stackShotSent = false
-        try {
-            val builder = stackRequest(CameraDevice.TEMPLATE_PREVIEW, distance, stackIndex)
-            if (builder == null) {
-                endStack()
-                return
-            }
-            builder.addTarget(preview)
-            active.setRepeatingRequest(builder.build(), stackFocusCallback, cameraHandler)
-            cameraHandler.removeCallbacks(stackSettled)
-            cameraHandler.postDelayed(stackSettled, STACK_SETTLE_MS)
-        } catch (e: Exception) {
-            Log.e(TAG, "Cannot move the focus", e)
-            listener.onError("Cannot focus: ${e.javaClass.simpleName}")
-            endStack()
-        }
-    }
-
-    private val stackSettled = Runnable { takeStackFrame() }
-
-    private val stackTimeout = Runnable {
-        listener.onError("The camera did not deliver a frame of the stack")
-        endStack()
-    }
-
-    private val stackFocusCallback = object : CameraCaptureSession.CaptureCallback() {
-        override fun onCaptureCompleted(
-            session: CameraCaptureSession,
-            request: CaptureRequest,
-            result: TotalCaptureResult,
-        ) {
-            publishLiveValues(result)
-            if (request.tag != stackIndex) return
-            stackFramesSeen++
-            val lens = result.get(CaptureResult.LENS_STATE)
-            val still = lens == null || lens == CameraMetadata.LENS_STATE_STATIONARY
-            if (still && stackFramesSeen >= STACK_SETTLE_FRAMES) takeStackFrame()
-        }
-    }
-
-    private fun takeStackFrame() {
-        if (stackShotSent) return
-        val run = stack ?: return
-        val active = session
-        val reader = mergeReader
-        val distance = run.plan.distances.getOrNull(stackIndex)
-        if (active == null || reader == null || distance == null) {
-            endStack()
-            return
-        }
-        stackShotSent = true
-        cameraHandler.removeCallbacks(stackSettled)
-        try {
-            val builder = stackRequest(CameraDevice.TEMPLATE_STILL_CAPTURE, distance, run)
-            if (builder == null) {
-                endStack()
-                return
-            }
-            builder.addTarget(reader.surface)
-            active.capture(builder.build(), stackFrameCallback, cameraHandler)
-            cameraHandler.removeCallbacks(stackTimeout)
-            cameraHandler.postDelayed(stackTimeout, run.plan.exposureNs / 1_000_000L + DELIVERY_TIMEOUT_MS)
-        } catch (e: Exception) {
-            Log.e(TAG, "Cannot take a frame of the stack", e)
-            listener.onError("Cannot take a frame: ${e.javaClass.simpleName}")
-            endStack()
-        }
-    }
-
-    private val stackFrameCallback = object : CameraCaptureSession.CaptureCallback() {
-        override fun onCaptureFailed(
-            session: CameraCaptureSession,
-            request: CaptureRequest,
-            failure: CaptureFailure,
-        ) {
-            // A gap in the depth covered, not a reason to throw the rest away.
-            listener.onStatus("Lost a frame of the stack")
-            (request.tag as? StackRun)?.let { advanceStack(it) }
-        }
-    }
-
-    /** The last frame is done with, so on to the next distance. */
-    private fun advanceStack(run: StackRun) {
-        if (stack !== run) return
-        cameraHandler.removeCallbacks(stackTimeout)
-        stackIndex++
-        if (stackIndex >= run.plan.distances.size) endStack() else moveToNextFocus()
-    }
-
-    /** Back to the preview and the focus that was set, and write out what was merged. */
-    private fun endStack() {
-        val run = stack ?: return
-        stack = null
-        cameraHandler.removeCallbacks(stackSettled)
-        cameraHandler.removeCallbacks(stackTimeout)
-        savingRun = run
-        listener.onCaptureBusy(true)
-        resumePreview()
-        listener.onStatus("Merging the stack")
-        mergeHandler.post {
-            mergingStack = null
-            listener.onSequence(null)
-            try {
-                run.finish()
-            } catch (t: Throwable) {
-                Log.e(TAG, "Cannot finish the stack", t)
-                listener.onError("Cannot save the picture: ${t.javaClass.simpleName}")
-            }
-            whenWritten(run)
-        }
-    }
-
-    /**
      * A stream of frames as the camera turns, of which only those far enough on are kept. Everything
      * about the exposure stays as set, which is what lets the frames join without any evening out.
      */
@@ -1768,14 +1806,10 @@ class CameraController(context: Context, private val listener: Listener) {
             ?: return@OnImageAvailableListener
         try {
             val taking = mergingBracket
-            val stacking = mergingStack
             val sweeping = mergingPanorama
             val run = mergingRun
             if (taking != null) {
                 endBracketIfDone(taking, taking.offer(image))
-            } else if (stacking != null) {
-                stacking.offer(image)
-                cameraHandler.post { advanceStack(stacking) }
             } else if (sweeping != null) {
                 if (sweeping.offer(image)) {
                     cameraHandler.post { if (panorama === sweeping) endPanorama() }
@@ -1788,13 +1822,8 @@ class CameraController(context: Context, private val listener: Listener) {
             // still good, so a run out of memory ends and writes it.
             Log.e(TAG, "Dropped a frame from the run", t)
             val run = mergingRun
-            val stacking = mergingStack
             val sweeping = mergingPanorama
             cameraHandler.post {
-                // A stack waits on every frame, so losing one must not leave it waiting.
-                if (stacking != null && stack === stacking) {
-                    if (t is OutOfMemoryError) endStack() else advanceStack(stacking)
-                }
                 // Storage that cannot take this frame will not take the next one either.
                 if (sweeping != null && panorama === sweeping) endPanorama()
                 if (t is OutOfMemoryError && sequence === run) endRun()

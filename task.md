@@ -182,3 +182,24 @@ Written, unit tested (the lookup maths only), not yet tested on a phone or again
   offline with and without favorites, APPLY on a large still, two looks with the same title.
 - Not built: search or tags, thumbnails of several looks at once, a slim catalog on the LUTr side,
   licence text shown beyond its short name, looks on clips.
+
+## Issues reported from the phone
+
+Collected as they come in; none fixed yet.
+
+- A tap on the picture that only closes a menu (a value strip, a tool) also sets a focus point. It
+  should close the menu and nothing else.
+
+## Outside the roadmap: video in place of the focus stack
+
+Not yet tried on a phone.
+
+- STACK is gone, with FocusStack and StackRun. VIDEO takes its place: MediaRecorder on a surface of
+  its own in the session, H.264 with AAC sound, 4K or 1080p by what the lens does at the frame rate.
+- In VIDEO the shutter is an angle of the frame and FPS sets 24 to 60. In LAPSE the shutter is an
+  angle of the interval, shown in seconds as well, and EVERY sets the interval. LAPSE BLUR is gone.
+- The film simulation is not in the video file. Baking it in needs the recorder fed from LutPipeline.
+- In LAPSE the sensor's own shutter keeps what it was set to in another mode; it has no control there.
+- White balance is one slider with DAY, TUN and AUTO. SHD and the drag on the frame (ADJ, and with
+  it tint) are no longer reachable.
+- Focus peaking is gone. Settings fill the screen and have tabs.

@@ -13,6 +13,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -61,7 +67,13 @@ import com.ocam.camera.kelvinStops
 import com.ocam.camera.nearestStop
 import kotlin.math.roundToInt
 import com.ocam.camera.shutterStopsNs
+import com.ocam.sequence.LAPSE_SECONDS
+import com.ocam.sequence.SHUTTER_ANGLES
 import com.ocam.sequence.SequenceMode
+import com.ocam.sequence.angleExposureNs
+import com.ocam.sequence.exposureAngle
+import com.ocam.sequence.formatAngle
+import com.ocam.sequence.framePeriodNs
 import java.util.Locale
 
 // The cinema monitor: values across the top of the picture, a solid column of tools around a red
@@ -85,12 +97,14 @@ enum class ValueKind(val label: String) {
     ISO("ISO"),
     WHITE("WB"),
     FOCUS("FOCUS"),
+    /** How often: frames a second in video, seconds between pictures in a timelapse. */
+    RATE("FPS"),
 }
 
 internal fun modeTitle(mode: SequenceMode): String = when (mode) {
     SequenceMode.OFF -> "Photo"
     SequenceMode.HDR -> "HDR"
-    SequenceMode.STACK -> "Stack"
+    SequenceMode.VIDEO -> "Video"
     SequenceMode.PANO -> "Pano"
     SequenceMode.PAINT -> "Paint"
     SequenceMode.LONG -> "Long"
@@ -102,7 +116,7 @@ internal fun modeTitle(mode: SequenceMode): String = when (mode) {
 private fun modeIcon(mode: SequenceMode): String = when (mode) {
     SequenceMode.OFF -> "M4 8h4l2-3h4l2 3h4v11H4z M12 10.5a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4"
     SequenceMode.HDR -> "M4 9h12v11H4z M8 9V5h12v11h-4"
-    SequenceMode.STACK -> "M12 4l8 4-8 4-8-4z M4 12l8 4 8-4 M4 16l8 4 8-4"
+    SequenceMode.VIDEO -> "M3 7h12v10H3z M15 10.5l6-3v9l-6-3"
     SequenceMode.PANO -> "M3 7q9 3 18 0v10q-9-3-18 0z"
     SequenceMode.PAINT -> "M4 18c3-9 6 5 8-3s5-9 8-9"
     SequenceMode.LONG -> "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16 M12 8v4l3 2"
@@ -112,7 +126,6 @@ private fun modeIcon(mode: SequenceMode): String = when (mode) {
 
 private const val ICON_GRID = "M4 8V4h4 M16 4h4v4 M20 16v4h-4 M8 20H4v-4"
 private const val ICON_EYE = "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5"
-private const val ICON_PEAK = "M3 19l6-10 4 6 3-4 5 8z M6 5h.01 M11 3h.01 M16 5h.01"
 private const val ICON_MAG = "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13 M15.5 15.5L21 21 M10.5 8v5 M8 10.5h5"
 private const val ICON_QR = "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h2v2h-2z M18 18h2v2h-2z"
 private const val ICON_TORCH = "M8 3h8v3l-2.5 3.5V21h-3V9.5L8 6z M8 6h8 M12 13v2"
@@ -155,6 +168,8 @@ fun ValueBar(
     onOpen: (ValueKind) -> Unit,
     wide: Boolean,
     modifier: Modifier = Modifier,
+    /** Room for the status bar and the cutout, inside the shade so that it runs to the edge. */
+    inset: Modifier = Modifier,
 ) {
     val caps = state.capabilities
     val lens = state.selectedLens
@@ -176,6 +191,7 @@ fun ValueBar(
         modifier = modifier
             .fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color(0xB0000000), Color.Transparent)))
+            .then(inset)
             .padding(start = 10.dp, end = 8.dp, bottom = 14.dp),
     ) {
         Row(
@@ -188,8 +204,37 @@ fun ValueBar(
             val shutter = if (settings.autoExposure) state.liveExposureNs ?: settings.exposureTimeNs
             else settings.exposureTimeNs
             val iso = if (settings.autoExposure) state.liveIso ?: settings.iso else settings.iso
-            Cell(ValueKind.SPEED, formatShutter(shutter), caps.supportsManualShutter, settings.autoShutter)
-            ValueCell(label = "IRIS", value = iris, chosen = false, available = false, onClick = null)
+            // Video counts its shutter in degrees of the frame, a timelapse in degrees of its
+            // interval; either way the cell beside it says how often.
+            val mode = state.sequenceMode
+            val options = state.sequenceOptions
+            when {
+                mode.video -> {
+                    val angle = if (settings.autoShutter) {
+                        exposureAngle(shutter, framePeriodNs(options.videoFps)).roundToInt().toFloat()
+                    } else {
+                        options.videoAngle
+                    }
+                    Cell(ValueKind.SPEED, formatAngle(angle), caps.supportsManualShutter, settings.autoShutter)
+                    ValueCell(
+                        label = "FPS", value = options.videoFps.toString(),
+                        chosen = open == ValueKind.RATE, available = true,
+                        onClick = { onOpen(ValueKind.RATE) },
+                    )
+                }
+                mode.timelapse -> {
+                    Cell(ValueKind.SPEED, formatAngle(options.lapseAngle), true)
+                    ValueCell(
+                        label = "EVERY", value = "${options.lapseSeconds}s",
+                        chosen = open == ValueKind.RATE, available = true,
+                        onClick = { onOpen(ValueKind.RATE) },
+                    )
+                }
+                else -> {
+                    Cell(ValueKind.SPEED, formatShutter(shutter), caps.supportsManualShutter, settings.autoShutter)
+                    ValueCell(label = "IRIS", value = iris, chosen = false, available = false, onClick = null)
+                }
+            }
             if (wide) Counter(state, viewModel, Modifier.weight(1f))
             Cell(ValueKind.ISO, iso.toString(), caps.supportsManualIso, settings.autoIso)
             Cell(ValueKind.WHITE, whiteBalanceLabel(state), true, settings.whiteBalance == WhiteBalance.AUTO)
@@ -374,7 +419,7 @@ private fun FormatBadge(state: CameraUiState, viewModel: CameraViewModel, modifi
     val single = state.sequenceMode == SequenceMode.OFF
     val label = when {
         single -> state.settings.format.label
-        state.sequenceMode == SequenceMode.LAPSE -> "MP4"
+        state.sequenceMode.timelapse || state.sequenceMode.video -> "MP4"
         else -> "JPEG"
     }
     Box(
@@ -417,7 +462,14 @@ private fun focusLabel(state: CameraUiState): String = when {
 fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKind, modifier: Modifier = Modifier) {
     val caps = state.capabilities
     val settings = state.settings
-    Box(modifier = modifier.fillMaxWidth().height(48.dp).background(StripGround)) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(StripGround)
+            // On its side the camera's cutout is at one end; the ground runs under it, the scale does not.
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .height(48.dp),
+    ) {
         when (kind) {
             ValueKind.FOCUS -> Row(
                 modifier = Modifier.fillMaxSize().padding(start = 14.dp),
@@ -469,7 +521,39 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
             }
             ValueKind.SPEED -> {
                 val range = caps.exposureTimeRange
-                if (range == null || !caps.supportsManualShutter) {
+                val options = state.sequenceOptions
+                val angles = SHUTTER_ANGLES
+                if (state.sequenceMode.timelapse) {
+                    // Part of each interval, and what that comes to in seconds.
+                    val gathered = angleExposureNs(options.lapseAngle, options.lapseSeconds * 1_000_000_000L)
+                    StopSlider(
+                        low = formatAngle(angles.first()),
+                        high = formatAngle(angles.last()),
+                        count = angles.size,
+                        index = nearestStop(angles, options.lapseAngle.toDouble()),
+                        auto = false,
+                        onIndex = { viewModel.setShutterAngle(angles[it]) },
+                        onAuto = null,
+                        info = formatSeconds(gathered),
+                    )
+                } else if (state.sequenceMode.video && range != null && caps.supportsManualShutter) {
+                    val period = framePeriodNs(options.videoFps)
+                    val exposure = state.liveExposureNs?.takeIf { settings.autoShutter }
+                        ?: angleExposureNs(options.videoAngle, period)
+                    StopSlider(
+                        low = formatAngle(angles.first()),
+                        high = formatAngle(angles.last()),
+                        count = angles.size,
+                        index = nearestStop(angles, exposureAngle(exposure, period).toDouble()),
+                        auto = settings.autoShutter,
+                        onIndex = { viewModel.setShutterAngle(angles[it]) },
+                        onAuto = {
+                            if (settings.autoShutter) viewModel.setShutterAngle(options.videoAngle)
+                            else viewModel.setAutoShutter()
+                        },
+                        info = formatShutter(exposure),
+                    )
+                } else if (range == null || !caps.supportsManualShutter) {
                     StripNote("This lens sets its own shutter")
                 } else {
                     val stops = remember(range) { shutterStopsNs(range.lower, range.upper) }
@@ -487,33 +571,71 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
                     )
                 }
             }
-            ValueKind.WHITE -> {
-                // The camera's own lights first, then the frame itself, then temperatures of our own.
-                val presets = caps.whiteBalancePresets
-                val kelvins = if (caps.supportsManualWhiteBalance) kelvinStops(2500, 10000) else emptyList()
-                val custom = settings.whiteBalance == WhiteBalance.CUSTOM
-                val adjust = if (caps.supportsManualWhiteBalance) listOf("ADJ") else emptyList()
-                val labels = presets.map { it.label } + adjust + kelvins.map(::formatKelvin) +
-                    (if (caps.supportsAutoWhiteBalance) listOf("AUTO") else emptyList())
-                val auto = if (caps.supportsAutoWhiteBalance) labels.lastIndex else -1
-                val selected = when {
-                    state.whiteBalanceAdjust -> presets.size
-                    settings.whiteBalance == WhiteBalance.AUTO -> auto
-                    custom -> presets.size + 1 + nearestStop(kelvins, settings.kelvin.toDouble())
-                    else -> presets.indexOf(settings.whiteBalance)
+            ValueKind.RATE -> {
+                val options = state.sequenceOptions
+                when {
+                    state.sequenceMode.video -> {
+                        val rates = caps.videoRates.ifEmpty { listOf(24, 25, 30) }
+                        Chips(
+                            labels = rates.map { "$it" },
+                            selected = rates.indexOf(options.videoFps),
+                            onPick = { viewModel.setVideoFps(rates[it]) },
+                        )
+                    }
+                    state.sequenceMode.timelapse -> Chips(
+                        labels = LAPSE_SECONDS.map { "${it}s" },
+                        selected = LAPSE_SECONDS.indexOf(options.lapseSeconds),
+                        onPick = { viewModel.setLapseSeconds(LAPSE_SECONDS[it]) },
+                    )
+                    else -> StripNote("Only video and a timelapse have a rate")
                 }
-                Chips(
-                    labels = labels,
-                    selected = selected,
-                    onPick = { index ->
-                        when {
-                            index == auto -> viewModel.setWhiteBalance(WhiteBalance.AUTO)
-                            index < presets.size -> viewModel.setWhiteBalance(presets[index])
-                            index == presets.size && adjust.isNotEmpty() -> viewModel.toggleWhiteBalanceAdjust()
-                            else -> viewModel.setKelvin(kelvins[index - presets.size - adjust.size])
-                        }
-                    },
+            }
+            ValueKind.WHITE -> {
+                // Laid out like the other scales: temperatures of our own on the slider, then the two
+                // lights the camera knows by name, then AUTO.
+                val kelvins = remember { kelvinStops(2500, 10000) }
+                val manual = caps.supportsManualWhiteBalance
+                val custom = settings.whiteBalance == WhiteBalance.CUSTOM
+                val last = kelvins.lastIndex
+                // On a named light or on AUTO the slider rests at that light's temperature.
+                val index = nearestStop(
+                    kelvins,
+                    (if (custom) settings.kelvin else settings.whiteBalance.kelvin).toDouble(),
                 )
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(start = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(formatKelvin(kelvins.first()), color = Idle, fontSize = 13.sp)
+                    ThinSlider(
+                        progress = index / last.toFloat(),
+                        enabled = manual,
+                        onProgress = {
+                            val picked = (it * last).roundToInt().coerceIn(0, last)
+                            if (!custom || picked != index) viewModel.setKelvin(kelvins[picked])
+                        },
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    )
+                    Text(
+                        formatKelvin(kelvins.last()),
+                        color = Idle,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                    for (light in listOf(WhiteBalance.DAYLIGHT, WhiteBalance.TUNGSTEN)) {
+                        if (light in caps.whiteBalancePresets) {
+                            Chip(light.label, settings.whiteBalance == light) { viewModel.setWhiteBalance(light) }
+                        }
+                    }
+                    if (caps.supportsAutoWhiteBalance) {
+                        val auto = settings.whiteBalance == WhiteBalance.AUTO
+                        Chip("AUTO", auto) {
+                            // A second tap takes it back, as on the other scales.
+                            if (auto && manual) viewModel.setKelvin(settings.kelvin)
+                            else viewModel.setWhiteBalance(WhiteBalance.AUTO)
+                        }
+                    }
+                }
             }
         }
     }
@@ -528,7 +650,10 @@ private fun StopSlider(
     index: Int,
     auto: Boolean,
     onIndex: (Int) -> Unit,
-    onAuto: () -> Unit,
+    /** Null for a scale the camera cannot be handed. */
+    onAuto: (() -> Unit)?,
+    /** What the value chosen comes to, where the scale itself does not say. */
+    info: String? = null,
 ) {
     val last = (count - 1).coerceAtLeast(1)
     Row(
@@ -546,7 +671,13 @@ private fun StopSlider(
             modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
         )
         Text(high, color = Idle, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
-        Chip("AUTO", auto, onAuto)
+        if (info != null) {
+            Text(
+                info, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(end = 10.dp),
+            )
+        }
+        if (onAuto != null) Chip("AUTO", auto, onAuto)
     }
 }
 
@@ -682,11 +813,6 @@ private fun Tools(
             }
         },
         {
-            Tool(ICON_PEAK, "Focus peaking", state.aids.peaking, tool) {
-                viewModel.updateAids { it.copy(peaking = !it.peaking) }
-            }
-        },
-        {
             CinemaShutter(
                 busy = state.busy || state.countdown != null,
                 enabled = state.selectedLensId != null,
@@ -772,9 +898,13 @@ fun ModeBar(
                 enabled -> Idle
                 else -> Color(0x55C8C9CB)
             }
-            LineIcon(icon, ink, size = 20.dp)
+            // On its side a tab is a small square, so the drawing and its name sit close together.
+            LineIcon(icon, ink, size = if (vertical) 18.dp else 20.dp)
             Spacer(modifier = Modifier.height(2.dp))
-            Text(title, color = ink, fontSize = 9.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(
+                title, color = ink, fontSize = 9.sp, lineHeight = 11.sp,
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+            )
         }
     }
     @Composable
@@ -793,8 +923,12 @@ fun ModeBar(
         }
     }
     if (vertical) {
-        Column(modifier = modifier.background(ModeGround).padding(horizontal = 6.dp, vertical = 3.dp)) {
-            Tabs(Modifier.fillMaxWidth().weight(1f))
+        Column(
+            modifier = modifier.background(ModeGround).padding(horizontal = 4.dp, vertical = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Squares, as tall as the screen leaves room for, with a sliver between them.
+            Tabs(Modifier.weight(1f).padding(vertical = 1.dp).aspectRatio(1f, matchHeightConstraintsFirst = true))
         }
     } else {
         Row(modifier = modifier.background(ModeGround).padding(horizontal = 3.dp, vertical = 6.dp)) {

@@ -1,5 +1,9 @@
 package com.ocam.camera
 
+import android.media.MediaRecorder
+import com.ocam.sequence.VIDEO_RATES
+import com.ocam.sequence.framePeriodNs
+import kotlin.math.abs
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -90,6 +94,8 @@ data class LensCapabilities(
     val supportsHeic: Boolean,
     val hasAutoFocus: Boolean,
     val hasFlash: Boolean,
+    /** The frame rates this lens records video at, at some size or other. */
+    val videoRates: List<Int> = emptyList(),
 ) {
     /** The named illuminants this camera offers, in the order they are shown. */
     val whiteBalancePresets: List<WhiteBalance>
@@ -180,7 +186,40 @@ fun CameraCharacteristics.capabilities(): LensCapabilities {
         supportsHeic = supportsHeic(),
         hasAutoFocus = afModes.any { it != CameraMetadata.CONTROL_AF_MODE_OFF },
         hasFlash = get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
+        videoRates = VIDEO_RATES.filter { fps -> videoSizes().any { keepsUp(it, fps) } },
     )
+}
+
+/**
+ * The sizes video is recorded at, largest first: 4K, then 1080p, then whatever is left - all 16:9
+ * where the lens has it, which is the shape a video is expected to have.
+ */
+fun CameraCharacteristics.videoSizes(): List<Size> {
+    val all = runCatching { streamMap()?.getOutputSizes(MediaRecorder::class.java) }.getOrNull()
+        ?.filter { it.width <= 3840 && it.height <= 2160 }
+        .orEmpty()
+    val wide = all.filter { abs(it.width.toFloat() / it.height - 16f / 9f) < 0.02f }.ifEmpty { all }
+    fun largest(sizes: List<Size>) = sizes.maxByOrNull { it.width.toLong() * it.height }
+    return listOfNotNull(
+        largest(wide),
+        largest(wide.filter { it.width <= 1920 && it.height <= 1080 }),
+        largest(wide.filter { it.width <= 1280 && it.height <= 720 }),
+    ).distinct()
+}
+
+/** Whether frames of this size can come [fps] times a second. */
+private fun CameraCharacteristics.keepsUp(size: Size, fps: Int): Boolean {
+    val shortest = runCatching {
+        streamMap()?.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+    }.getOrNull() ?: 0L
+    // A camera that says nothing is taken at its word for the ordinary rates only.
+    return if (shortest <= 0L) fps <= 30 else shortest <= framePeriodNs(fps) + 100_000L
+}
+
+/** The largest size this lens records at [fps], or its smallest if none keeps up. */
+fun CameraCharacteristics.videoSize(fps: Int): Size? {
+    val sizes = videoSizes()
+    return sizes.firstOrNull { keepsUp(it, fps) } ?: sizes.lastOrNull()
 }
 
 fun CameraCharacteristics.streamMap(): StreamConfigurationMap? =

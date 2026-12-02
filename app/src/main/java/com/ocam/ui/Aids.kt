@@ -50,7 +50,7 @@ import kotlin.math.atan2
 private const val LEVEL_TOLERANCE = 0.7f
 
 /**
- * Peaking and false colour, drawn over the preview. The sample is in the buffer's coordinates,
+ * False colour, drawn over the preview. The sample is in the buffer's coordinates,
  * stretched over the view, and then given the view's own transform - the same two steps that put
  * the preview where it is - so the marks land on the edges they were found on, upright or not.
  */

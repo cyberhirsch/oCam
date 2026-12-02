@@ -29,6 +29,8 @@ import com.ocam.lut.LutStore
 import com.ocam.sequence.SequenceMode
 import com.ocam.sequence.SequenceOptions
 import com.ocam.sequence.SequenceProgress
+import com.ocam.sequence.angleExposureNs
+import com.ocam.sequence.framePeriodNs
 import com.ocam.camera.WhiteBalance
 import com.ocam.io.PhotoLibrary
 import com.ocam.io.ReviewShot
@@ -678,7 +680,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         val state = _state.value
         val settings = state.settings
         if (offset == null || settings.autoIso == settings.autoShutter) return
-        if (!state.capabilities.supportsManualSensor || state.busy || state.sequence != null) return
+        // A video goes on following the light while it runs; frames being merged must not.
+        val merging = state.sequence != null && !state.sequenceMode.video
+        if (!state.capabilities.supportsManualSensor || state.busy || merging) return
         if (++meterTicks % 2 != 0 || abs(offset) < 0.3f) return
         val factor = 2.0.pow(-offset * 0.5)
         if (settings.autoIso) {
@@ -687,8 +691,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
             if (iso != settings.iso) updateSettings { it.copy(iso = iso) }
         } else {
             val range = state.capabilities.exposureTimeRange ?: return
-            // Slower than this and the preview itself stutters.
-            val slowest = minOf(range.upper, SLOWEST_AUTO_SHUTTER_NS).coerceAtLeast(range.lower)
+            // Slower than this and the preview itself stutters; in video, a frame is the limit.
+            val longest = settings.frameDurationNs.takeIf { it > 0L } ?: SLOWEST_AUTO_SHUTTER_NS
+            val slowest = minOf(range.upper, longest).coerceAtLeast(range.lower)
             val exposure = (settings.exposureTimeNs * factor).toLong().coerceIn(range.lower, slowest)
             if (exposure != settings.exposureTimeNs) updateSettings { it.copy(exposureTimeNs = exposure) }
         }
@@ -919,6 +924,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
             capture()
             return
         }
+        // A video is not frames adding up: focus and exposure go on as they are.
+        if (state.sequenceMode.video) {
+            controller.startSequence(state.sequenceOptions)
+            return
+        }
         // Focus and exposure have to stay where they are while frames add up, so whatever was
         // following stops first and keeps what it had found. Exposure is handed back afterwards.
         if (state.settings.autoFocus) holdFocus()
@@ -939,14 +949,70 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         if (mode == state.sequenceMode) return
         if (mode != SequenceMode.OFF) lastRunMode = mode
         _state.update { it.copy(sequenceMode = mode) }
+        // The settings go first: the session a video needs is sized by its frame rate.
+        if (mode.video) {
+            photoShutterNs = state.settings.exposureTimeNs
+            applyVideoTiming()
+        } else if (state.sequenceMode.video) {
+            updateSettings {
+                it.copy(frameDurationNs = 0L, exposureTimeNs = photoShutterNs ?: it.exposureTimeNs)
+            }
+        }
         controller.setSequenceMode(mode)
         onStatus(mode.hint)
+    }
+
+    /** The shutter a photograph had before video took it over, to give back afterwards. */
+    private var photoShutterNs: Long? = null
+
+    /** In video the shutter is not a time of its own: it follows from the frame rate and the angle. */
+    private fun applyVideoTiming() {
+        val options = _state.value.sequenceOptions
+        val period = framePeriodNs(options.videoFps)
+        updateSettings {
+            it.copy(
+                frameDurationNs = period,
+                exposureTimeNs = if (it.autoShutter) minOf(it.exposureTimeNs, period)
+                else angleExposureNs(options.videoAngle, period),
+            )
+        }
+    }
+
+    fun setVideoFps(fps: Int) {
+        val state = _state.value
+        if (state.sequence != null || state.busy) return
+        updateSequenceOptions { it.copy(videoFps = fps) }
+        if (state.sequenceMode.video) applyVideoTiming()
+    }
+
+    /**
+     * The shutter as an angle. In video it is part of each frame, and sets the sensor. In a
+     * timelapse it is part of each interval: how long light is gathered for one picture.
+     */
+    fun setShutterAngle(angle: Float) {
+        val state = _state.value
+        if (state.sequenceMode.timelapse) {
+            if (state.sequence == null) updateSequenceOptions { it.copy(lapseAngle = angle) }
+            return
+        }
+        updateSequenceOptions { it.copy(videoAngle = angle) }
+        if (state.sequenceMode.video) {
+            val period = framePeriodNs(state.sequenceOptions.videoFps)
+            updateSettings {
+                withLive(it).copy(exposureTimeNs = angleExposureNs(angle, period), autoShutter = false)
+            }
+        }
+    }
+
+    fun setLapseSeconds(seconds: Int) {
+        if (_state.value.sequence != null) return
+        updateSequenceOptions { it.copy(lapseSeconds = seconds) }
     }
 
     fun setVolumeKeys(target: VolumeKeys) = updateAids { it.copy(volumeKeys = target) }
 
     /** The mode the record key goes back to from Photo. */
-    private var lastRunMode = SequenceMode.LAPSE
+    private var lastRunMode = SequenceMode.VIDEO
 
     /**
      * One press of a volume key. Set to photo and record, up takes a photo and down starts and stops

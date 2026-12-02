@@ -55,7 +55,6 @@ class AppSettings(context: Context) {
     /** What is drawn over the frame, and how the shutter is released. */
     var aids: ShootingAids
         get() = ShootingAids(
-            peaking = prefs.getBoolean(KEY_PEAKING, false),
             falseColor = prefs.getBoolean(KEY_FALSE_COLOR, false),
             level = prefs.getBoolean(KEY_LEVEL, false),
             meter = prefs.getBoolean(KEY_METER, true),
@@ -69,7 +68,6 @@ class AppSettings(context: Context) {
             ),
         )
         set(value) = prefs.edit()
-            .putBoolean(KEY_PEAKING, value.peaking)
             .putBoolean(KEY_FALSE_COLOR, value.falseColor)
             .putBoolean(KEY_LEVEL, value.level)
             .putBoolean(KEY_METER, value.meter)
@@ -88,10 +86,10 @@ class AppSettings(context: Context) {
             hdrSpread = prefs.getInt(KEY_HDR_SPREAD, SequenceOptions().hdrSpread),
             hdrKeepFrames = prefs.getBoolean(KEY_HDR_KEEP_FRAMES, SequenceOptions().hdrKeepFrames),
             ultraHdr = prefs.getBoolean(KEY_ULTRA_HDR, SequenceOptions().ultraHdr),
-            stackFrames = prefs.getInt(KEY_STACK_FRAMES, SequenceOptions().stackFrames),
-            stackReach = prefs.getInt(KEY_STACK_REACH, SequenceOptions().stackReach),
             lapseSeconds = prefs.getInt(KEY_LAPSE_SECONDS, SequenceOptions().lapseSeconds),
-            lapseBlur = prefs.getInt(KEY_LAPSE_BLUR, SequenceOptions().lapseBlur),
+            lapseAngle = prefs.getFloat(KEY_LAPSE_ANGLE, SequenceOptions().lapseAngle),
+            videoFps = prefs.getInt(KEY_VIDEO_FPS, SequenceOptions().videoFps),
+            videoAngle = prefs.getFloat(KEY_VIDEO_ANGLE, SequenceOptions().videoAngle),
         )
         set(value) = prefs.edit()
             .putInt(KEY_LONG_SECONDS, value.longSeconds)
@@ -100,10 +98,10 @@ class AppSettings(context: Context) {
             .putInt(KEY_HDR_SPREAD, value.hdrSpread)
             .putBoolean(KEY_HDR_KEEP_FRAMES, value.hdrKeepFrames)
             .putBoolean(KEY_ULTRA_HDR, value.ultraHdr)
-            .putInt(KEY_STACK_FRAMES, value.stackFrames)
-            .putInt(KEY_STACK_REACH, value.stackReach)
             .putInt(KEY_LAPSE_SECONDS, value.lapseSeconds)
-            .putInt(KEY_LAPSE_BLUR, value.lapseBlur)
+            .putFloat(KEY_LAPSE_ANGLE, value.lapseAngle)
+            .putInt(KEY_VIDEO_FPS, value.videoFps)
+            .putFloat(KEY_VIDEO_ANGLE, value.videoAngle)
             .apply()
 
     /** When GitHub last answered the launch check, or null if it never has. */
@@ -151,7 +149,6 @@ class AppSettings(context: Context) {
         const val KEY_LUT = "lut_name"
         const val KEY_HIDDEN = "hidden_lenses"
         const val KEY_NAME_PREFIX = "lens_name_"
-        const val KEY_PEAKING = "aid_peaking"
         const val KEY_FALSE_COLOR = "aid_false_color"
         const val KEY_LEVEL = "aid_level"
         const val KEY_METER = "aid_meter"
@@ -162,14 +159,14 @@ class AppSettings(context: Context) {
         const val KEY_VOLUME_KEYS = "aid_volume_keys"
         const val KEY_LONG_SECONDS = "sequence_long_seconds"
         const val KEY_LAPSE_SECONDS = "lapse_seconds"
-        const val KEY_LAPSE_BLUR = "lapse_blur"
+        const val KEY_LAPSE_ANGLE = "lapse_angle"
+        const val KEY_VIDEO_FPS = "video_fps"
+        const val KEY_VIDEO_ANGLE = "video_angle"
         const val KEY_BUILD_UP_VIDEO = "sequence_build_up_video"
         const val KEY_HDR_FRAMES = "hdr_frames"
         const val KEY_HDR_SPREAD = "hdr_spread"
         const val KEY_HDR_KEEP_FRAMES = "hdr_keep_frames"
         const val KEY_ULTRA_HDR = "hdr_ultra"
-        const val KEY_STACK_FRAMES = "stack_frames"
-        const val KEY_STACK_REACH = "stack_reach"
         const val KEY_LAST_UPDATE_CHECK = "last_update_check"
     }
 }
