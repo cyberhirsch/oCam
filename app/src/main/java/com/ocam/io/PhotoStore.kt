@@ -6,6 +6,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -184,6 +185,29 @@ object PhotoStore {
                 exif.saveAttributes()
             }
         }.onFailure { Log.w(TAG, "Cannot write EXIF into $name", it) }
+        return name
+    }
+
+    /**
+     * A picture made in review out of another. Compressing a bitmap writes no EXIF, so what the
+     * original says about how it was taken is copied over; the way up is not, because the pixels
+     * are already the right way up.
+     */
+    fun saveEdited(context: Context, bitmap: Bitmap, baseName: String, original: Uri): String {
+        val name = "$baseName.jpg"
+        val uri = write(context, name, "image/jpeg") {
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) throw IOException("Cannot encode $name")
+        }
+        runCatching {
+            val from = context.contentResolver.openInputStream(original)?.use { ExifInterface(it) }
+                ?: return@runCatching
+            context.contentResolver.openFileDescriptor(uri, "rw")?.use { descriptor ->
+                val exif = ExifInterface(descriptor.fileDescriptor)
+                for (tag in COPIED_TAGS) from.getAttribute(tag)?.let { exif.setAttribute(tag, it) }
+                exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+                exif.saveAttributes()
+            }
+        }.onFailure { Log.w(TAG, "Cannot copy EXIF into $name", it) }
         return name
     }
 

@@ -114,9 +114,10 @@ fun ReviewScreen(
     var details by remember { mutableStateOf("") }
     var histogram by remember { mutableStateOf(FrameStats.EMPTY) }
     var deleting by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<ReviewShot?>(null) }
     val current = shots.getOrNull(pager.currentPage)
 
-    LaunchedEffect(current?.baseName) {
+    LaunchedEffect(current?.key) {
         zoomed = false
         deleting = false
         details = ""
@@ -134,22 +135,28 @@ fun ReviewScreen(
             state = pager,
             // While a picture is enlarged a drag moves around in it.
             userScrollEnabled = !zoomed,
-            key = { shots[it].baseName },
+            key = { shots[it].key },
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val shot = shots[page]
             val isCurrent = page == pager.currentPage
-            ReviewPage(
-                shot = shot,
-                onZoomed = { if (isCurrent) zoomed = it },
-                onLoaded = { text, stats ->
-                    if (shots.getOrNull(pager.currentPage)?.baseName == shot.baseName) {
-                        details = text
-                        histogram = stats
-                    }
-                },
-                isCurrent = isCurrent,
-            )
+            val onLoaded = { text: String, stats: FrameStats ->
+                if (shots.getOrNull(pager.currentPage)?.key == shot.key) {
+                    details = text
+                    histogram = stats
+                }
+            }
+            if (shot.isVideo) {
+                // Only the clip being looked at holds a player; and none while a picture is edited over it.
+                VideoPage(shot = shot, isCurrent = isCurrent && editing == null, onLoaded = { onLoaded(it, FrameStats.EMPTY) })
+            } else {
+                ReviewPage(
+                    shot = shot,
+                    onZoomed = { if (isCurrent) zoomed = it },
+                    onLoaded = onLoaded,
+                    isCurrent = isCurrent,
+                )
+            }
         }
 
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
@@ -159,6 +166,13 @@ fun ReviewScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 FlatButton(label = "BACK", active = false, onClick = onClose)
+                FlatButton(
+                    // A clip is trimmed where it plays; this is for pictures.
+                    label = "EDIT",
+                    active = false,
+                    enabled = current != null && !current.isVideo,
+                    onClick = { editing = current },
+                )
                 FlatButton(
                     label = "SHARE",
                     active = false,
@@ -206,9 +220,11 @@ fun ReviewScreen(
                         Text(text = details, color = Color(0xBBFFFFFF), fontSize = 10.sp, maxLines = 3)
                     }
                 }
-                Histogram(stats = histogram, modifier = Modifier.width(96.dp))
+                if (current?.isVideo != true) Histogram(stats = histogram, modifier = Modifier.width(96.dp))
             }
         }
+
+        editing?.let { shot -> EditScreen(shot = shot, onClose = { editing = null }) }
     }
 }
 

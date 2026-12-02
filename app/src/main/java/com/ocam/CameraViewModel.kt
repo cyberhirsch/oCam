@@ -223,6 +223,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         }
 
         application.contentResolver.registerContentObserver(PhotoLibrary.collection, true, albumObserver)
+        application.contentResolver.registerContentObserver(PhotoLibrary.videoCollection, true, albumObserver)
         refreshShots()
 
         viewModelScope.launch {

@@ -154,3 +154,16 @@ Written, unit tested, not yet tested on a phone.
 - Not built: 100% zoom on stills past 4096 pixels, a bin for deleted shots, shots from before a reinstall,
   joining a WiFi network, barcodes other than QR, marking the code on the preview, making a QR code for a
   photo.
+
+## Outside the roadmap: editing in review
+
+Written, unit tested (the maths only), not yet tested on a phone.
+
+- Pictures: EDIT in review opens crop (free, 1:1, 4:3, 3:2, 16:9), rotate, level, six light and colour
+  sliders and five looks. SAVE COPY writes `<name>_edit_<time>.jpg`; the original is never changed.
+- Clips now show in review and play there. TRIM sets IN and OUT and writes `<name>_trim_<time>.mp4`
+  without encoding again, so the start lands on the key frame at or before IN.
+- Test on a phone: dragging crop corners against the pager, a RAW with no JPEG, a 50 megapixel still
+  (edited from at most 24 megapixels), the copy's EXIF, clip playback in both orientations, a trimmed
+  HEVC or 10-bit clip, and a clip named after a picture.
+- Not built: undo steps, editing a clip's picture (crop, light), exact-frame cuts, HEIC or RAW output.

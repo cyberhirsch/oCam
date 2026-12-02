@@ -35,26 +35,42 @@ object PhotoLibrary {
     val collection: Uri
         get() = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
 
-    fun uri(row: PhotoRow): Uri = ContentUris.withAppendedId(collection, row.id)
+    val videoCollection: Uri
+        get() = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+    fun uri(row: PhotoRow): Uri =
+        ContentUris.withAppendedId(if (row.isVideo) videoCollection else collection, row.id)
 
     /** Every shot in the album that this app can see, newest first. */
     fun shots(context: Context): List<ReviewShot> {
         val rows = ArrayList<PhotoRow>()
-        context.contentResolver.query(
-            collection,
-            arrayOf(
-                MediaStore.Images.Media._ID,
-                MediaStore.Images.Media.DISPLAY_NAME,
-                MediaStore.Images.Media.MIME_TYPE,
-            ),
-            "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
-            arrayOf("${Environment.DIRECTORY_PICTURES}/oCam/%"),
-            "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC",
-        )?.use { cursor ->
-            while (cursor.moveToNext()) {
-                rows += PhotoRow(cursor.getLong(0), cursor.getString(1).orEmpty(), cursor.getString(2).orEmpty())
-            }
+        // The column names are the same in both collections; pictures and clips share the album.
+        for (source in listOf(collection, videoCollection)) {
+            runCatching {
+                context.contentResolver.query(
+                    source,
+                    arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.MIME_TYPE,
+                        MediaStore.MediaColumns.DATE_ADDED,
+                    ),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
+                    arrayOf("${Environment.DIRECTORY_PICTURES}/oCam/%"),
+                    null,
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        rows += PhotoRow(
+                            cursor.getLong(0),
+                            cursor.getString(1).orEmpty(),
+                            cursor.getString(2).orEmpty(),
+                            cursor.getLong(3),
+                        )
+                    }
+                }
+            }.onFailure { Log.w(TAG, "Cannot list $source", it) }
         }
+        rows.sortWith(compareByDescending<PhotoRow> { it.added }.thenByDescending { it.id })
         return groupShots(rows)
     }
 
