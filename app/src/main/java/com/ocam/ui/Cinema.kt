@@ -59,6 +59,7 @@ import com.ocam.camera.WhiteBalance
 import com.ocam.camera.isoStops
 import com.ocam.camera.kelvinStops
 import com.ocam.camera.nearestStop
+import kotlin.math.roundToInt
 import com.ocam.camera.shutterStopsNs
 import com.ocam.sequence.SequenceMode
 import java.util.Locale
@@ -455,11 +456,14 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
                     StripNote("This lens sets its own sensitivity")
                 } else {
                     val stops = remember(range) { isoStops(range.lower, range.upper) }
-                    Chips(
-                        labels = stops.map { it.toString() } + "AUTO",
-                        selected = if (settings.autoIso) stops.size
-                        else nearestStop(stops, settings.iso.toDouble()),
-                        onPick = { if (it == stops.size) viewModel.setAutoIso() else viewModel.setIso(stops[it]) },
+                    StopSlider(
+                        low = stops.first().toString(),
+                        high = stops.last().toString(),
+                        count = stops.size,
+                        index = nearestStop(stops, (state.liveIso?.takeIf { settings.autoIso } ?: settings.iso).toDouble()),
+                        auto = settings.autoIso,
+                        onIndex = { viewModel.setIso(stops[it]) },
+                        onAuto = { if (settings.autoIso) viewModel.setIso(settings.iso) else viewModel.setAutoIso() },
                     )
                 }
             }
@@ -469,13 +473,16 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
                     StripNote("This lens sets its own shutter")
                 } else {
                     val stops = remember(range) { shutterStopsNs(range.lower, range.upper) }
-                    Chips(
-                        labels = stops.map(::formatShutter) + "AUTO",
-                        selected = if (settings.autoShutter) stops.size
-                        else nearestStop(stops, settings.exposureTimeNs.toDouble()),
-                        onPick = {
-                            if (it == stops.size) viewModel.setAutoShutter()
-                            else viewModel.setExposureTime(stops[it])
+                    StopSlider(
+                        low = formatShutter(stops.first()),
+                        high = formatShutter(stops.last()),
+                        count = stops.size,
+                        index = nearestStop(stops, (state.liveExposureNs?.takeIf { settings.autoShutter } ?: settings.exposureTimeNs).toDouble()),
+                        auto = settings.autoShutter,
+                        onIndex = { viewModel.setExposureTime(stops[it]) },
+                        onAuto = {
+                            if (settings.autoShutter) viewModel.setExposureTime(settings.exposureTimeNs)
+                            else viewModel.setAutoShutter()
                         },
                     )
                 }
@@ -509,6 +516,37 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
                 )
             }
         }
+    }
+}
+
+/** A scale as wide as the screen, laid out like focus: its two ends, a slider between, AUTO last. */
+@Composable
+private fun StopSlider(
+    low: String,
+    high: String,
+    count: Int,
+    index: Int,
+    auto: Boolean,
+    onIndex: (Int) -> Unit,
+    onAuto: () -> Unit,
+) {
+    val last = (count - 1).coerceAtLeast(1)
+    Row(
+        modifier = Modifier.fillMaxSize().padding(start = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(low, color = Idle, fontSize = 13.sp)
+        ThinSlider(
+            progress = index / last.toFloat(),
+            enabled = true,
+            onProgress = {
+                val picked = (it * last).roundToInt().coerceIn(0, count - 1)
+                if (auto || picked != index) onIndex(picked)
+            },
+            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+        )
+        Text(high, color = Idle, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
+        Chip("AUTO", auto, onAuto)
     }
 }
 
