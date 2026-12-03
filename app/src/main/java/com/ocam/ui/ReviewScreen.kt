@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -53,7 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ocam.io.PhotoDetails
 import com.ocam.io.PhotoLibrary
+import com.ocam.io.PhotoRow
 import com.ocam.io.ReviewShot
+import com.ocam.io.formatName
 import com.ocam.lut.CubeLut
 import com.ocam.lut.LutrRepo
 import com.ocam.lut.applyTo
@@ -135,6 +138,10 @@ fun ReviewScreen(
     var deleting by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ReviewShot?>(null) }
     val current = shots.getOrNull(pager.currentPage)
+    // Which file of a shot is being looked at, where it wrote more than one. By the shot, so that
+    // going to its neighbour and back does not forget.
+    val shown = remember { mutableStateMapOf<String, Long>() }
+    val rowOf = { shot: ReviewShot -> shot.rows.firstOrNull { it.id == shown[shot.key] } ?: shot.primary }
 
     LaunchedEffect(current?.key) {
         zoomed = false
@@ -186,7 +193,7 @@ fun ReviewScreen(
                 VideoPage(shot = shot, isCurrent = isCurrent && editing == null, onLoaded = { onLoaded(it, FrameStats.EMPTY) })
             } else {
                 ReviewPage(
-                    shot = shot,
+                    row = rowOf(shot),
                     onZoomed = { if (isCurrent) zoomed = it },
                     onLoaded = onLoaded,
                     isCurrent = isCurrent,
@@ -243,6 +250,24 @@ fun ReviewScreen(
 
             Box(modifier = Modifier.weight(1f))
 
+            // One press of the shutter can have written a JPEG or HEIC and a DNG: this says which is shown.
+            val pictures = current?.pictures.orEmpty()
+            if (current != null && pictures.size > 1) {
+                Row(
+                    modifier = Modifier.padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val showing = rowOf(current)
+                    pictures.forEach { row ->
+                        FlatButton(
+                            label = formatName(row.mime),
+                            active = row.id == showing.id,
+                            onClick = { shown[current.key] = row.id },
+                        )
+                    }
+                }
+            }
+
             if (lutr.on && current?.isVideo != true) {
                 LutrBar(lutr, lutrHost, lutrRepo, looks, look, current, Modifier.padding(bottom = 6.dp))
             }
@@ -279,7 +304,8 @@ fun ReviewScreen(
 
 @Composable
 private fun ReviewPage(
-    shot: ReviewShot,
+    /** The file of the shot to show. */
+    row: PhotoRow,
     isCurrent: Boolean,
     onZoomed: (Boolean) -> Unit,
     onLoaded: (String, FrameStats) -> Unit,
@@ -288,10 +314,10 @@ private fun ReviewPage(
 ) {
     val context = LocalContext.current
     var failed by remember { mutableStateOf(false) }
-    val loaded by produceState<LoadedPicture?>(null, shot.primary.id) {
+    val loaded by produceState<LoadedPicture?>(null, row.id) {
         value = withContext(Dispatchers.IO) {
             try {
-                val bitmap = PhotoLibrary.picture(context, shot.primary, REVIEW_LONG_SIDE, REVIEW_MAX_PIXELS)
+                val bitmap = PhotoLibrary.picture(context, row, REVIEW_LONG_SIDE, REVIEW_MAX_PIXELS)
                 if (bitmap == null) {
                     null
                 } else {
@@ -300,7 +326,7 @@ private fun ReviewPage(
                     if (small !== bitmap) small.recycle()
                     LoadedPicture(
                         bitmap,
-                        describe(PhotoLibrary.details(context, shot.primary), bitmap),
+                        describe(PhotoLibrary.details(context, row), bitmap),
                         stats,
                     )
                 }

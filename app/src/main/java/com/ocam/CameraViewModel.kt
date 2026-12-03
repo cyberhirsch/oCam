@@ -388,14 +388,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
     // region lifecycle plumbing
 
     fun onSurfaceAvailable(texture: SurfaceTexture) {
+        // Turning the phone lays the screen out anew, and the new view can arrive before the old
+        // one has gone. Whatever is still drawing into the old one has to start again in this one.
+        val replaces = surface != null && surface !== texture
         surface = texture
-        openIfReady()
+        if (replaces || film != null) restartPreview() else openIfReady()
     }
 
-    fun onSurfaceDestroyed() {
+    fun onSurfaceDestroyed(texture: SurfaceTexture) {
+        // A view that has already been replaced takes nothing with it.
+        if (texture !== surface) return
         surface = null
         openedLensId = null
-        controller.close()
+        controller.close {
+            viewModelScope.launch { if (surface == null) releaseFilm() }
+        }
     }
 
     fun onResume() {

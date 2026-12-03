@@ -491,7 +491,7 @@ private fun PreviewTexture(
                     override fun onSurfaceTextureDestroyed(
                         texture: SurfaceTexture,
                     ): Boolean {
-                        viewModel.onSurfaceDestroyed()
+                        viewModel.onSurfaceDestroyed(texture)
                         return true
                     }
 

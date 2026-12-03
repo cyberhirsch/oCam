@@ -47,8 +47,8 @@ enum class WhiteBalance(val label: String, val kelvin: Int, val awbMode: Int) {
 }
 
 /**
- * What the camera is being told to do. Exposure, focus and white balance are all set, and the
- * camera changes none of them by itself - except the ones handed to it by name below.
+ * What the camera is being told to do. The app starts with exposure, focus and white balance all
+ * handed to the camera; each one stays put from the moment it is set by hand.
  */
 data class CaptureSettings(
     val iso: Int = 400,
@@ -61,15 +61,15 @@ data class CaptureSettings(
     /** Focus distance in diopters (1/m). 0 is infinity. */
     val focusDiopters: Float = 0f,
     /** While true, focus follows a face's eye instead of staying at [focusDiopters]. */
-    val eyeFocus: Boolean = false,
+    val eyeFocus: Boolean = true,
     /** While true, focus follows the point that was tapped instead of staying at [focusDiopters]. */
     val focusTrack: Boolean = false,
     /** While true this value is found for the light there is. Both together are the camera's own meter. */
-    val autoIso: Boolean = false,
-    val autoShutter: Boolean = false,
+    val autoIso: Boolean = true,
+    val autoShutter: Boolean = true,
     /** The lamp beside the lens, lit steadily. */
     val torch: Boolean = false,
-    val whiteBalance: WhiteBalance = WhiteBalance.DAYLIGHT,
+    val whiteBalance: WhiteBalance = WhiteBalance.AUTO,
     /** The temperature [WhiteBalance.CUSTOM] is aiming at. */
     val kelvin: Int = 5500,
     /** Green (negative) to magenta (positive) shift, -1..1. */
