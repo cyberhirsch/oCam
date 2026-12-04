@@ -142,6 +142,11 @@ fun ReviewScreen(
     // going to its neighbour and back does not forget.
     val shown = remember { mutableStateMapOf<String, Long>() }
     val rowOf = { shot: ReviewShot -> shot.rows.firstOrNull { it.id == shown[shot.key] } ?: shot.primary }
+    // The shot as edit, LUTr and share are to see it: the file chosen is the one they work on.
+    val chosen = current?.let { shot ->
+        val row = rowOf(shot)
+        if (row.id == shot.primary.id) shot else ReviewShot(shot.baseName, row, shot.rows)
+    }
 
     LaunchedEffect(current?.key) {
         zoomed = false
@@ -214,7 +219,7 @@ fun ReviewScreen(
                     label = "EDIT",
                     active = false,
                     enabled = current != null && !current.isVideo,
-                    onClick = { editing = current },
+                    onClick = { editing = chosen },
                 )
                 FlatButton(
                     label = "LUTR",
@@ -229,7 +234,7 @@ fun ReviewScreen(
                     label = "SHARE",
                     active = false,
                     enabled = current != null,
-                    onClick = { current?.let { sharePhoto(context, it) } },
+                    onClick = { chosen?.let { sharePhoto(context, it) } },
                 )
                 FlatButton(
                     // Nothing brings a deleted file back, so it takes a second press to say so.
@@ -269,7 +274,7 @@ fun ReviewScreen(
             }
 
             if (lutr.on && current?.isVideo != true) {
-                LutrBar(lutr, lutrHost, lutrRepo, looks, look, current, Modifier.padding(bottom = 6.dp))
+                LutrBar(lutr, lutrHost, lutrRepo, looks, look, chosen, Modifier.padding(bottom = 6.dp))
             }
 
             Row(
