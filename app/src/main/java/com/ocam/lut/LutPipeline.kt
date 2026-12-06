@@ -261,6 +261,11 @@ class LutPipeline(initial: CubeLut) {
         // GL reads a buffer back from the bottom up, so the quad is drawn upside down and comes
         // out of glReadPixels the right way round.
         bindQuad(stillProgram, quadFlipped)
+        // The camera's frames come with a matrix of their own; a bitmap is read as it lies. Left
+        // unset the matrix is all zeroes, and every pixel of a tile is read from its one corner.
+        GLES30.glUniformMatrix4fv(
+            GLES30.glGetUniformLocation(stillProgram, "texMatrix"), 1, false, IDENTITY, 0
+        )
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTexture)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(stillProgram, "source"), 0)
@@ -466,6 +471,8 @@ class LutPipeline(initial: CubeLut) {
             -1f, 1f, 0f, 1f,
             1f, 1f, 1f, 1f,
         )
+
+        val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
 
         /** The same quad with the texture upside down, for reading a buffer back. */
         val QUAD_FLIPPED = floatArrayOf(
