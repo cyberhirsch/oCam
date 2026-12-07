@@ -236,3 +236,28 @@ motion sensor, the screen and MediaStore.
 - Not built: adjusting all frames together, closing the loop of a cylinder, leaving the tripod or
   the photographer out of the nadir, 360 metadata on the JPEG, a film simulation on the sphere's
   JPEG, picking up a run again after leaving the app.
+
+## Outside the roadmap: a goal for PAINT, LONG and TRAIL, and everything locked during a run
+
+Not yet tried on a phone. The goal's arithmetic is tested; the measuring, the requests and the
+locking only compile.
+
+- A run times four frames (the first does not count), then sets a frame period, a shutter and an ISO
+  and keeps them: `sequence/RunGoal.kt`. The period is at least the sensor's own at the merge size and
+  one and a half times the measured merge. Values set by hand are kept; only the pace is chosen.
+- The merge size itself is not changed when the phone is slow; the frames come less often instead.
+  A smaller merge stream needs a new session and is not built.
+- Frames that pile up behind a merge are dropped (the newest is taken) and counted from the frames'
+  own times. The build-up video writes a frame no more often than four times what one costs.
+- Locked in every request of a run: ISO, shutter, frame duration, focus distance, AWB lock, face
+  detection off, stabiliser off. The view model refuses setting changes, lens changes, looks and
+  options until the run ends, in PANO too, and the value strips do not open.
+- LAPSE froze the app when it finished because the last, half gathered picture was announced after
+  the run had said it was over; the screen then waited for a run that no longer existed, with the
+  shutter, review and every value held. A run now says nothing once it is finishing. Found by
+  reading, not reproduced: it needs a timelapse stopped while a picture is being gathered.
+- Test on a phone: what the goal comes to on the 16 mm lens at 3280x2464 and whether the preview
+  and the phone stay cool at it; that the first frames after the goal is set are not the measuring
+  ones (dark or bright flash in a light painting); that AWB lock holds on this camera; that the
+  shutter really fills the frame at the goal's frame duration; LAPSE stopped mid-picture.
+- A timelapse has no goal of its own: its sensor shutter stays what it was, now locked.

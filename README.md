@@ -120,6 +120,27 @@ frame while it happens.
 | `LONG` | the average of every frame, which is what an ND filter would have gathered | after the time set in settings |
 | `TRAIL` | as `PAINT`, ignoring more noise; set the shutter to 5 to 30 seconds | on the shutter |
 
+A run starts by setting itself a goal. The first four frames are only timed: how long this phone
+takes to read one and merge it. From that, and from the exposure metered when the shutter was
+pressed, it chooses how often a frame comes, how long its shutter is open and at what ISO, and
+those do not change until the run ends. A frame comes no more often than the sensor makes one at
+that size, and no more often than one and a half times what a merge took, so that the phone keeps
+up and stays cool. The shutter is then made as long as the frame, because light that falls between
+two frames is a gap in a stroke or a break in a trail, and the ISO is lowered to match, so the
+brightness is the metered one. `PAINT` takes frames as fast as the phone keeps up with, up to
+fifteen a second; `LONG` lengthens them, up to half a second, until the ISO is at its lowest;
+`TRAIL` takes frames of one to thirty seconds at four stops over the lowest ISO. In daylight the
+lowest ISO is still too much for a shutter that fills the frame, so the shutter stays short and the
+goal says `gaps`; in the dark the highest may not be enough, and the goal says how many stops under
+it is. An ISO or a shutter set by hand is kept exactly, and only how often a frame comes is chosen.
+
+The goal is shown under the counter for as long as the run lasts, as `goal 10 fps · 1/10 · ISO 400`.
+A frame that arrives while the last one is still being merged is let go rather than queued, and if
+more than one in fifty goes missing the line under the goal says what is being got instead. While
+a run is going, ISO, shutter and frame time are fixed in every frame, focus is held, white balance
+keeps what it had found, nothing follows a face or a point, and no value can be opened or changed;
+whatever was on auto is handed back when it ends.
+
 `HOLD` stops the light counting without ending the run, so someone can walk through the frame
 unseen. `PAINT` and `TRAIL` also write an MP4 of the picture appearing. Going to the background
 ends a run and writes what it has. Memory does not grow with the length of the run.
@@ -369,6 +390,7 @@ io/
   PhotoLibrary      reads back and deletes what PhotoStore wrote
 qr/
   Qr                reads a code, says what may be done with it; no Android in it, and tested
+  RunGoal           how often a frame comes, its shutter and its ISO; no Android in it, and tested
   SequenceRun       one run: frames in, picture and video out, on the merge thread
   VideoWriter       the build-up video, through MediaCodec and MediaMuxer
 io/PhotoStore       JPEG, DNG and MP4 writing through MediaStore
