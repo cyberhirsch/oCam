@@ -195,6 +195,9 @@ class SequenceProgress(
     val holds: Boolean = true,
     /** What to say about how far along it is, for a run that is not measured in time. */
     val note: String? = null,
+    /** What the run set out to do, once it has decided, and [behind] what it is getting instead. */
+    val goal: RunGoal? = null,
+    val behind: String? = null,
     /** Where to point the lens next, for a run that is led from target to target. */
     val guide: PanoramaGuideView? = null,
 )

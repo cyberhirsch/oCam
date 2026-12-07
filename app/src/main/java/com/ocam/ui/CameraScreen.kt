@@ -190,7 +190,9 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
             askForMicrophone.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    val pick: (ValueKind) -> Unit = { open = if (open == it) null else it }
+    // A run has fixed every value it started with, so none of them opens until it ends.
+    val locked = state.sequence?.let { !it.mode.video } == true
+    val pick: (ValueKind) -> Unit = { if (!locked) open = if (open == it) null else it }
     val review: @Composable () -> Unit = { ReviewButton(state, viewModel) }
 
     // The window is edge to edge and the picture runs under the values, as on a monitor. Upright

@@ -500,7 +500,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
     // region user actions
 
     fun selectLens(lensId: String) {
-        if (_state.value.selectedLensId == lensId) return
+        if (_state.value.selectedLensId == lensId || runLocked) return
         val lens = _state.value.lenses.firstOrNull { it.id == lensId } ?: return
 
         // A lens that looks like a helper sensor, or that already went wrong here, takes two
@@ -646,7 +646,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
 
     fun setDeviceRotation(degrees: Int) {
         if (_state.value.settings.deviceRotation == degrees) return
-        updateSettings { it.copy(deviceRotation = degrees) }
+        updateSettings(evenLocked = true) { it.copy(deviceRotation = degrees) }
     }
 
     /**
@@ -763,6 +763,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
      * different surface rather than a different setting.
      */
     fun setLut(name: String?) {
+        // Changing the look opens the lens again, which would end a run.
+        if (runLocked) return
         appSettings.lutName = name
         _state.update { it.copy(lutName = name, luts = lutStore.list()) }
         restartPreview()
@@ -937,6 +939,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
             controller.startSequence(state.sequenceOptions)
             return
         }
+        // What the meter chose may be chosen again to suit the run; what was set by hand is kept.
+        val free = state.settings.autoIso && state.settings.autoShutter
         // Focus and exposure have to stay where they are while frames add up, so whatever was
         // following stops first and keeps what it had found. Exposure is handed back afterwards.
         if (state.settings.autoFocus) holdFocus()
@@ -944,7 +948,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
             autoBeforeRun = state.settings.autoIso to state.settings.autoShutter
             updateSettings { withLive(it).copy(autoIso = false, autoShutter = false) }
         }
-        controller.startSequence(state.sequenceOptions)
+        controller.startSequence(state.sequenceOptions, free)
     }
 
     /** Which of sensitivity and shutter were the camera's before a run took them. */
@@ -1072,6 +1076,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun updateSequenceOptions(transform: (SequenceOptions) -> SequenceOptions) {
+        if (runLocked) return
         val updated = transform(_state.value.sequenceOptions)
         appSettings.sequenceOptions = updated
         _state.update { it.copy(sequenceOptions = updated) }
@@ -1079,6 +1084,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
 
     override fun onSequence(progress: SequenceProgress?) {
         _state.update { it.copy(sequence = progress) }
+        // The values the run chose for itself are the ones in force, so they are the ones shown.
+        progress?.goal?.let { goal ->
+            val settings = _state.value.settings
+            if (settings.iso != goal.iso || settings.exposureTimeNs != goal.exposureNs) {
+                updateSettings(evenLocked = true) { it.copy(iso = goal.iso, exposureTimeNs = goal.exposureNs) }
+            }
+        }
         if (progress == null) {
             autoBeforeRun?.let { (iso, shutter) ->
                 autoBeforeRun = null
@@ -1216,7 +1228,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         return Diagnostics.report(application, manager, openState.trimEnd())
     }
 
-    private fun updateSettings(transform: (CaptureSettings) -> CaptureSettings) {
+    /**
+     * Whether a run is going that has fixed everything it was started with. A video is not one:
+     * its exposure and focus may be changed while it records.
+     */
+    private val runLocked: Boolean
+        get() = _state.value.sequence?.let { !it.mode.video } == true
+
+    /**
+     * @param evenLocked for what is not a choice of whoever is holding the phone: which way up it
+     *   is, and the values a run chose for itself, which the screen should show.
+     */
+    private fun updateSettings(evenLocked: Boolean = false, transform: (CaptureSettings) -> CaptureSettings) {
+        if (runLocked && !evenLocked) {
+            onStatus("Locked until the run ends")
+            return
+        }
         val updated = transform(_state.value.settings)
         _state.update { it.copy(settings = updated) }
         controller.updateSettings(updated)

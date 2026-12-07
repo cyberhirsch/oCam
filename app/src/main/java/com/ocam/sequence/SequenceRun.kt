@@ -21,6 +21,9 @@ private const val TAG = "SequenceRun"
 private const val PICTURE_INTERVAL_MS = 250L
 private const val PICTURE_LONG_SIDE = 640
 
+/** How many frames are timed before a run sets its goal; the first of them does not count. */
+private const val MEASURE_FRAMES = 4
+
 /** A timelapse writes one frame per interval, so it can afford to wait for the encoder. */
 private const val LAPSE_VIDEO_WAIT_US = 250_000L
 private const val LAPSE_FRAME_RATE = 30.0
@@ -58,11 +61,20 @@ class SequencePlan(
     /** For a timelapse: how long from one picture to the next, and how much of that gathers light. */
     val lapseIntervalNs: Long = 0L,
     val lapseBlurNs: Long = 0L,
+    /**
+     * Whether the run first finds out how long this phone takes over a frame, and waits to be given
+     * a goal made from that, before it keeps any light.
+     */
+    val measures: Boolean = false,
 )
 
 /**
  * One press of the shutter in a mode that builds a picture: frames in, one picture out. Everything
  * here happens on the thread the frames arrive on, one frame at a time.
+ *
+ * A run that measures goes through three stretches. The first few frames are read and merged only
+ * to time it, and thrown away. Then it waits, taking nothing, until it has been given its goal and
+ * the first frame taken at that goal's settings has been pointed out. From there every frame counts.
  */
 class SequenceRun(
     private val context: Context,
@@ -73,6 +85,8 @@ class SequenceRun(
     private val onProgress: (SequenceProgress) -> Unit,
     private val onSaved: (String) -> Unit,
     private val onProblem: (String) -> Unit,
+    /** How long one frame took to read and merge here, in nanoseconds; called once. */
+    private val onMeasured: (Long) -> Unit = {},
 ) {
     private val merger = FrameMerger.create(width, height, plan.mode)
     private val luma = ByteArray(width * height)
@@ -89,7 +103,15 @@ class SequenceRun(
     private var lastVideoNs = -1L
     private var lastPictureMs = 0L
     private var picture: Bitmap? = null
+
+    private var measuring = plan.measures
+    private val costs = ArrayList<Long>()
+    private var goal: RunGoal? = null
+    private var pace: RunPace? = null
+    /** The sensor's time for the first frame taken at the goal; earlier ones were for measuring. */
+    @Volatile private var goalFromNs = if (plan.measures) Long.MAX_VALUE else 0L
     private var finishing = false
+    private var videoCostNs = 0L
 
     private val clock = if (plan.mode.timelapse) LapseClock(plan.lapseIntervalNs, plan.lapseBlurNs) else null
     /** Pictures of the timelapse written so far, and whether one is being gathered. */
@@ -99,9 +121,15 @@ class SequenceRun(
 
     /** @return true when the run has gathered all it was asked to. */
     fun offer(image: Image): Boolean {
+        if (measuring) {
+            measure(image)
+            return false
+        }
+        if (image.timestamp < goalFromNs) return false
         if (paused) {
             // The light stops counting, and so does the time: the next frame starts afresh.
             lastTimestamp = 0L
+            pace?.rest()
             if (clock != null) {
                 clock.restart()
                 gathering = false
@@ -118,7 +146,11 @@ class SequenceRun(
         merger.add(luma, chroma)
 
         val timestamp = image.timestamp
-        exposedNs += if (lastTimestamp == 0L) plan.exposureNs else timestamp - lastTimestamp
+        pace?.frame(timestamp)
+        // With a goal, what counts is the frames merged: one that went missing gathered nothing,
+        // and a long exposure makes up for it by going on a frame longer.
+        exposedNs += goal?.framePeriodNs
+            ?: if (lastTimestamp == 0L) plan.exposureNs else timestamp - lastTimestamp
         lastTimestamp = timestamp
 
         writeVideoFrame()
@@ -129,6 +161,38 @@ class SequenceRun(
             publish()
         }
         return plan.targetNs?.let { exposedNs >= it } ?: false
+    }
+
+    /**
+     * Time what a frame costs this phone, on frames that are then thrown away. The first is left
+     * out: it pays for memory being touched for the first time, which no later frame does.
+     */
+    private fun measure(image: Image) {
+        val started = System.nanoTime()
+        read(image)
+        merger.add(luma, chroma)
+        costs += System.nanoTime() - started
+        if (costs.size < MEASURE_FRAMES) return
+        // The picture for the screen is made every few frames, so half of one is each frame's share.
+        val pictureStarted = System.nanoTime()
+        merger.thumbnail(PICTURE_LONG_SIDE)
+        val picture = System.nanoTime() - pictureStarted
+        val merge = costs.drop(1).sorted().let { it[it.size / 2] }
+        merger.reset()
+        measuring = false
+        onMeasured(merge + picture / 2)
+    }
+
+    /** The goal has been decided and the camera asked for it. */
+    fun begin(goal: RunGoal) {
+        this.goal = goal
+        pace = RunPace(goal.framePeriodNs)
+        publish()
+    }
+
+    /** The first frame taken at the goal's settings has this time; may come from another thread. */
+    fun goalFrame(timestampNs: Long) {
+        if (goalFromNs == Long.MAX_VALUE) goalFromNs = timestampNs
     }
 
     /**
@@ -193,8 +257,8 @@ class SequenceRun(
         try {
             onSaved(
                 PhotoStore.saveMerged(
-                    context, encode(), plan.baseName, plan.orientation, plan.pose, plan.iso,
-                    plan.exposureNs, describe(),
+                    context, encode(), plan.baseName, plan.orientation, plan.pose, goal?.iso ?: plan.iso,
+                    goal?.exposureNs ?: plan.exposureNs, describe(),
                 )
             )
         } catch (t: Throwable) {
@@ -236,9 +300,15 @@ class SequenceRun(
 
     private fun writeVideoFrame() {
         if (!plan.video || !plan.mode.buildsUp) return
-        if (lastVideoNs >= 0 && exposedNs - lastVideoNs < plan.mode.videoStepNs) return
+        // The video is a record of the run and must not be what slows it: a frame of it is written
+        // no more often than leaves three quarters of the time for the run itself.
+        val step = maxOf(plan.mode.videoStepNs, videoCostNs * 4)
+        if (lastVideoNs >= 0 && exposedNs - lastVideoNs < step) return
         lastVideoNs = exposedNs
+        val started = System.nanoTime()
         addToVideo()
+        val cost = System.nanoTime() - started
+        videoCostNs = if (videoCostNs == 0L) cost else (videoCostNs * 3 + cost) / 4
     }
 
     /** @return whether the frame went into the video. */
@@ -289,9 +359,13 @@ class SequenceRun(
                         Locale.US, "%d frames · %.1f s of video",
                         lapseFrames, lapseFrames / LAPSE_FRAME_RATE,
                     )
+                } else if (plan.measures && goal == null) {
+                    "finding what the phone keeps up with"
                 } else {
                     null
                 },
+                goal = goal,
+                behind = pace?.let(::paceText),
             )
         )
     }
