@@ -57,7 +57,6 @@ class LutPipeline(initial: CubeLut) {
     private var previewProgram = 0
     private var stillProgram = 0
     private var quad: FloatBuffer? = null
-    private var quadFlipped: FloatBuffer? = null
     private val textureMatrix = FloatArray(16)
 
     private var frameWidth = 0
@@ -258,9 +257,9 @@ class LutPipeline(initial: CubeLut) {
 
         GLES30.glViewport(0, 0, width, height)
         GLES30.glUseProgram(stillProgram)
-        // GL reads a buffer back from the bottom up, so the quad is drawn upside down and comes
-        // out of glReadPixels the right way round.
-        bindQuad(stillProgram, quadFlipped)
+        // A bitmap's first row is the texture's first row, and the first row drawn is the first
+        // row glReadPixels hands back: drawn the plain way round, it comes out as it went in.
+        bindQuad(stillProgram, quad)
         // The camera's frames come with a matrix of their own; a bitmap is read as it lies. Left
         // unset the matrix is all zeroes, and every pixel of a tile is read from its one corner.
         GLES30.glUniformMatrix4fv(
@@ -369,7 +368,6 @@ class LutPipeline(initial: CubeLut) {
         previewProgram = buildProgram(VERTEX_SHADER, CAMERA_FRAGMENT_SHADER)
         stillProgram = buildProgram(VERTEX_SHADER, STILL_FRAGMENT_SHADER)
         quad = floatBuffer(QUAD)
-        quadFlipped = floatBuffer(QUAD_FLIPPED)
 
         val textures = IntArray(2)
         GLES30.glGenTextures(2, textures, 0)
@@ -451,14 +449,15 @@ class LutPipeline(initial: CubeLut) {
             return
         }
         val done = CountDownLatch(1)
-        handler.post {
+        val posted = handler.post {
             try {
                 block()
             } finally {
                 done.countDown()
             }
         }
-        done.await()
+        // A thread that has been let go of takes nothing more, and waiting for it would never end.
+        if (posted) done.await()
     }
 
     // endregion
@@ -473,14 +472,6 @@ class LutPipeline(initial: CubeLut) {
         )
 
         val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
-
-        /** The same quad with the texture upside down, for reading a buffer back. */
-        val QUAD_FLIPPED = floatArrayOf(
-            -1f, -1f, 0f, 1f,
-            1f, -1f, 1f, 1f,
-            -1f, 1f, 0f, 0f,
-            1f, 1f, 1f, 0f,
-        )
 
         const val VERTEX_SHADER = """#version 300 es
 in vec4 position;
