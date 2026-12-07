@@ -89,6 +89,7 @@ class SequenceRun(
     private var lastVideoNs = -1L
     private var lastPictureMs = 0L
     private var picture: Bitmap? = null
+    private var finishing = false
 
     private val clock = if (plan.mode.timelapse) LapseClock(plan.lapseIntervalNs, plan.lapseBlurNs) else null
     /** Pictures of the timelapse written so far, and whether one is being gathered. */
@@ -177,6 +178,9 @@ class SequenceRun(
 
     /** Write what has been built. What was gathered is kept, even if the run was cut short. */
     fun finish() {
+        // Nothing is said about progress from here on: the screen has been told the run is over,
+        // and one more word would have it believe a run was still going, for good.
+        finishing = true
         if (clock != null) {
             finishLapse()
             return
@@ -269,6 +273,7 @@ class SequenceRun(
     }
 
     fun publish() {
+        if (finishing) return
         onProgress(
             SequenceProgress(
                 mode = plan.mode,
