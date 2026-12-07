@@ -41,7 +41,8 @@ enum class SequenceMode(
     ),
     PANO(
         "PANO", null, 0, false, 0L,
-        "Panorama: turn slowly on the spot, sideways. Shutter to start and to stop",
+        "Panorama: press the shutter, then bring the ring onto each dot and hold still. " +
+            "Shutter again to stop early",
         panorama = true,
     ),
     PAINT(
@@ -87,6 +88,8 @@ data class SequenceOptions(
     /** Frames a second of video, and how much of each the shutter is open for. */
     val videoFps: Int = 24,
     val videoAngle: Float = 180f,
+    /** Whether a panorama is one row along the horizon or every direction there is. */
+    val panoKind: PanoramaKind = PanoramaKind.CYLINDER,
 )
 
 /** The lengths a long exposure can be set to, in seconds. */
@@ -192,4 +195,9 @@ class SequenceProgress(
     val holds: Boolean = true,
     /** What to say about how far along it is, for a run that is not measured in time. */
     val note: String? = null,
+    /** What the run set out to do, once it has decided, and [behind] what it is getting instead. */
+    val goal: RunGoal? = null,
+    val behind: String? = null,
+    /** Where to point the lens next, for a run that is led from target to target. */
+    val guide: PanoramaGuideView? = null,
 )

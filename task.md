@@ -203,3 +203,61 @@ Not yet tried on a phone.
 - White balance is one slider with DAY, TUN and AUTO. SHD and the drag on the frame (ADJ, and with
   it tint) are no longer reachable.
 - Focus peaking is gone. Settings fill the screen and have tabs.
+
+## Outside the roadmap: guided panoramas, and a sphere that writes an HDRI
+
+Not yet tried on a phone: the emulator's camera has no manual sensor, so PANO does not start there.
+What is tested is the arithmetic; what only compiles is everything that touches the camera, the
+motion sensor, the screen and MediaStore.
+
+- PANO has a KIND beside the shutter speed: CYL or SPHERE, kept in the settings. The free sweep and
+  its trigger are gone. A ring in the middle, dots in the world, an arrow to the nearest dot, a
+  horizon line for the cylinder, hints for roll, tilt and movement, and "n of m" in the label.
+- The dots are drawn from the game rotation vector at the screen's own rate; the run looks at the
+  same reading once per preview frame. The 10 Hz reading the other modes stamp files from is as it was.
+- A frame is taken when the ring is within 2.5 degrees of a dot, the phone is within 5 degrees of
+  level and has been still for a fifth of a second. Each target's frames are a burst of their own to
+  the merge stream; the preview is no longer copied frame by frame during a panorama.
+- Cylinder: targets 0.4 of a frame apart, either direction, stitched by PanoramaStitcher as before.
+- Sphere: rows worked out from the lens and checked to cover every direction with 15% of each frame
+  held back. A bracket per target (frames and spread from HDR's settings), kept in the cache at the
+  resolution of the output. White balance is locked for the run, in both kinds.
+- Output: Radiance .hdr, equirectangular, and a tone mapped JPEG. The .hdr is tried in Pictures/oCam
+  and falls back to Download/oCam. In review the .hdr shows as a second file of the shot, which it
+  cannot draw.
+- Test on a phone, first of all: that the dots move the right way as the phone turns, upright and on
+  its side, and that a dot sits still on the thing it was first drawn over. The mapping from the
+  sensor's axes to the screen and to the frame is worked out, not measured.
+- Then: whether MediaStore keeps the .hdr in Pictures or sends it to Download; whether the lens takes
+  the sRGB tone curve (the app says when it does not) and what Blender makes of the brightness;
+  whether a bracket burst beside the running preview arrives whole and how long the preview stalls;
+  whether "the phone moved" comes up too often out of the hand; time and memory to lay on thirty
+  brackets; the seam at the back of the sphere and the poles.
+- Not built: adjusting all frames together, closing the loop of a cylinder, leaving the tripod or
+  the photographer out of the nadir, 360 metadata on the JPEG, a film simulation on the sphere's
+  JPEG, picking up a run again after leaving the app.
+
+## Outside the roadmap: a goal for PAINT, LONG and TRAIL, and everything locked during a run
+
+Not yet tried on a phone. The goal's arithmetic is tested; the measuring, the requests and the
+locking only compile.
+
+- A run times four frames (the first does not count), then sets a frame period, a shutter and an ISO
+  and keeps them: `sequence/RunGoal.kt`. The period is at least the sensor's own at the merge size and
+  one and a half times the measured merge. Values set by hand are kept; only the pace is chosen.
+- The merge size itself is not changed when the phone is slow; the frames come less often instead.
+  A smaller merge stream needs a new session and is not built.
+- Frames that pile up behind a merge are dropped (the newest is taken) and counted from the frames'
+  own times. The build-up video writes a frame no more often than four times what one costs.
+- Locked in every request of a run: ISO, shutter, frame duration, focus distance, AWB lock, face
+  detection off, stabiliser off. The view model refuses setting changes, lens changes, looks and
+  options until the run ends, in PANO too, and the value strips do not open.
+- LAPSE froze the app when it finished because the last, half gathered picture was announced after
+  the run had said it was over; the screen then waited for a run that no longer existed, with the
+  shutter, review and every value held. A run now says nothing once it is finishing. Found by
+  reading, not reproduced: it needs a timelapse stopped while a picture is being gathered.
+- Test on a phone: what the goal comes to on the 16 mm lens at 3280x2464 and whether the preview
+  and the phone stay cool at it; that the first frames after the goal is set are not the measuring
+  ones (dark or bright flash in a light painting); that AWB lock holds on this camera; that the
+  shutter really fills the frame at the goal's frame duration; LAPSE stopped mid-picture.
+- A timelapse has no goal of its own: its sensor shutter stays what it was, now locked.

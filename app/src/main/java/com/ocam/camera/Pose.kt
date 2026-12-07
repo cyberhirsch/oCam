@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.ocam.sequence.degreesTurned
 
 private const val TAG = "Pose"
 
@@ -67,6 +68,21 @@ class PoseTracker(context: Context) {
     private val rotationVector: Sensor? =
         sensors?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
+    /**
+     * What a guided panorama follows the phone with. The game rotation vector leaves the compass
+     * out: it does not know where north is, which a panorama never asks, and in return it does not
+     * jump when the phone passes a radiator. Over the minute or two a sphere takes, the slow drift
+     * it has instead is smaller than what a compass indoors gets wrong.
+     */
+    private val attitudeSensor: Sensor? =
+        sensors?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: rotationVector
+
+    @Volatile private var attitudeNow: FloatArray? = null
+
+    /** How fast the phone is turning, in degrees a second, while a panorama holds the sensor. */
+    @Volatile var turnRate = 0f
+        private set
+
     @Volatile private var lastLocation: Location? = null
     @Volatile private var yaw: Float? = null
     @Volatile private var pitch: Float? = null
@@ -84,7 +100,7 @@ class PoseTracker(context: Context) {
                 PackageManager.PERMISSION_GRANTED
 
     /** Whether this phone can say which way it is pointing at all. */
-    val canSenseMotion: Boolean get() = rotationVector != null
+    val canSenseMotion: Boolean get() = attitudeSensor != null
 
     @Synchronized
     fun start() {
@@ -96,7 +112,7 @@ class PoseTracker(context: Context) {
 
     @Synchronized
     fun stop() {
-        motionHeld = false
+        holdMotion(false)
         if (!listening && !sensing) return
         listening = false
         updateSensor()
@@ -104,17 +120,28 @@ class PoseTracker(context: Context) {
     }
 
     /**
-     * Keep the rotation vector running whatever the GPS & COMPASS switch says, for a panorama that
-     * has to know how far the camera has turned. Nothing from it reaches a file this way.
+     * Follow the phone's attitude closely, for a panorama that leads the lens from target to target
+     * and draws the targets over the live picture. This is a listener of its own at the rate a
+     * game asks for, and it runs only while it is held, so the few readings a second that every
+     * other mode stamps its files from cost what they always did. Nothing from it reaches a file.
      */
     @Synchronized
     fun holdMotion(held: Boolean) {
+        if (held == motionHeld) return
         motionHeld = held
-        updateSensor()
+        if (held) {
+            attitudeSensor?.let {
+                sensors?.registerListener(attitudeListener, it, SensorManager.SENSOR_DELAY_GAME)
+            }
+        } else {
+            sensors?.unregisterListener(attitudeListener)
+            attitudeNow = null
+            turnRate = 0f
+        }
     }
 
     private fun updateSensor() {
-        val wanted = listening || motionHeld
+        val wanted = listening
         if (wanted == sensing) return
         sensing = wanted
         if (wanted) {
@@ -130,11 +157,14 @@ class PoseTracker(context: Context) {
         }
     }
 
-    /** Which way the lens points now, by magnetic north, in degrees; null until the sensor says. */
-    fun heading(): Pair<Float, Float>? {
-        val turned = yaw ?: return null
-        val tilted = pitch ?: return null
-        return turned to tilted
+    /**
+     * The motion sensor's rotation matrix as it stands, nine numbers row by row, carrying the
+     * phone's axes into the world. False until [holdMotion] has had its first reading.
+     */
+    fun attitude(out: FloatArray): Boolean {
+        val now = attitudeNow ?: return false
+        now.copyInto(out)
+        return true
     }
 
     /** What to stamp into a file written now. */
@@ -202,6 +232,26 @@ class PoseTracker(context: Context) {
 
             SensorManager.getRotationMatrixFromVector(matrix, event.values)
             readPose(matrix)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
+    }
+
+    private val attitudeListener = object : SensorEventListener {
+        private var lastNs = 0L
+
+        override fun onSensorChanged(event: SensorEvent) {
+            // A new array each time: whoever is reading the last one keeps a whole reading.
+            val matrix = FloatArray(9)
+            SensorManager.getRotationMatrixFromVector(matrix, event.values)
+            val before = attitudeNow
+            if (before != null && event.timestamp > lastNs) {
+                val seconds = (event.timestamp - lastNs) / 1e9f
+                // Smoothed a little: one reading's noise over a fiftieth of a second is a lot of degrees a second.
+                turnRate += (degreesTurned(before, matrix) / seconds - turnRate) * 0.3f
+            }
+            lastNs = event.timestamp
+            attitudeNow = matrix
         }
 
         override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit

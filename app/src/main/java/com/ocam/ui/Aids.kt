@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import com.ocam.camera.CropFrame
 import com.ocam.camera.GridMode
 import com.ocam.sequence.SequenceProgress
+import com.ocam.sequence.goalText
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -323,5 +324,6 @@ private fun sequenceText(progress: SequenceProgress): String {
     val time = progress.targetNs?.let {
         String.format(Locale.US, "%.1f / %d s", seconds, it / 1_000_000_000L)
     } ?: String.format(Locale.US, "%.1f s", seconds)
-    return "${progress.mode.label} · ${progress.frames} · $time"
+    val goal = progress.goal?.let { "\n" + goalText(it) + (progress.behind?.let { late -> "\n$late" } ?: "") }
+    return "${progress.mode.label} · ${progress.frames} · $time${goal.orEmpty()}"
 }

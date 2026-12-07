@@ -1,6 +1,7 @@
 package com.ocam.camera
 
 import android.content.Context
+import com.ocam.sequence.PanoramaKind
 import com.ocam.sequence.SequenceOptions
 
 /**
@@ -90,6 +91,7 @@ class AppSettings(context: Context) {
             lapseAngle = prefs.getFloat(KEY_LAPSE_ANGLE, SequenceOptions().lapseAngle),
             videoFps = prefs.getInt(KEY_VIDEO_FPS, SequenceOptions().videoFps),
             videoAngle = prefs.getFloat(KEY_VIDEO_ANGLE, SequenceOptions().videoAngle),
+            panoKind = enumOr(prefs.getString(KEY_PANO_KIND, null), SequenceOptions().panoKind),
         )
         set(value) = prefs.edit()
             .putInt(KEY_LONG_SECONDS, value.longSeconds)
@@ -102,6 +104,7 @@ class AppSettings(context: Context) {
             .putFloat(KEY_LAPSE_ANGLE, value.lapseAngle)
             .putInt(KEY_VIDEO_FPS, value.videoFps)
             .putFloat(KEY_VIDEO_ANGLE, value.videoAngle)
+            .putString(KEY_PANO_KIND, value.panoKind.name)
             .apply()
 
     /** When GitHub last answered the launch check, or null if it never has. */
@@ -162,6 +165,7 @@ class AppSettings(context: Context) {
         const val KEY_LAPSE_ANGLE = "lapse_angle"
         const val KEY_VIDEO_FPS = "video_fps"
         const val KEY_VIDEO_ANGLE = "video_angle"
+        const val KEY_PANO_KIND = "pano_kind"
         const val KEY_BUILD_UP_VIDEO = "sequence_build_up_video"
         const val KEY_HDR_FRAMES = "hdr_frames"
         const val KEY_HDR_SPREAD = "hdr_spread"

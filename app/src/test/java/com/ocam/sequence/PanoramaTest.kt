@@ -2,7 +2,6 @@ package com.ocam.sequence
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -177,55 +176,6 @@ class PanoramaTest {
     fun aFullyCoveredPictureIsAllRectangle() {
         val found = largestCovered(BooleanArray(12) { true }, 4, 3)
         assertEquals(12, found.width * found.height)
-    }
-
-    @Test
-    fun theTriggerKeepsAFrameEachStep() {
-        val trigger = PanoramaTrigger(20f)
-        assertTrue(trigger.offer(350f))
-        assertFalse(trigger.offer(355f))
-        assertTrue(trigger.offer(11f))
-        assertEquals(21f, trigger.swept, 0.01f)
-        assertFalse(trigger.offer(30f))
-        assertTrue(trigger.offer(31f))
-        assertEquals(41f, trigger.swept, 0.01f)
-    }
-
-    @Test
-    fun swingingBackDoesNotCount() {
-        val trigger = PanoramaTrigger(20f)
-        assertTrue(trigger.offer(100f))
-        assertTrue(trigger.offer(120f))
-        assertFalse(trigger.offer(90f))
-        assertEquals(20f, trigger.swept, 0.01f)
-    }
-
-    @Test
-    fun theTriggerNoticesASweepTooFast() {
-        val trigger = PanoramaTrigger(20f)
-        trigger.offer(0f)
-        trigger.offer(21f)
-        assertFalse(trigger.tooFast)
-        trigger.offer(60f)
-        assertTrue(trigger.tooFast)
-    }
-
-    @Test
-    fun aFullTurnEnds() {
-        val trigger = PanoramaTrigger(20f)
-        var yaw = 0f
-        trigger.offer(yaw)
-        while (!trigger.complete) {
-            yaw += 25f
-            assertTrue(trigger.offer(yaw % 360f))
-        }
-        assertTrue(trigger.swept >= 340f)
-    }
-
-    @Test
-    fun theStepIsAShareOfTheFieldOfView() {
-        // A frame as wide as its focal length takes in about 53 degrees.
-        assertEquals(53.13f * 0.4f, panoramaStepDegrees(100f, 100), 0.05f)
     }
 
     @Test
