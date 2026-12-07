@@ -287,6 +287,50 @@ object PhotoStore {
         return name
     }
 
+    /**
+     * An HDRI, as a Radiance .hdr file. It belongs beside the picture made from it, and the album
+     * is where it is tried first: MediaStore takes any image type into Pictures, as it does the
+     * DNGs. But .hdr is not a type every Android knows by its extension, and one that does not may
+     * rename the file to something it does know or refuse it. A file that did not keep its name is
+     * taken back, and the HDRI goes to Download/oCam instead, where any kind of file is welcome.
+     *
+     * @return where it went, as a path under the phone's shared storage.
+     */
+    fun saveRadiance(context: Context, baseName: String, body: (OutputStream) -> Unit): String {
+        val name = "$baseName.hdr"
+        val resolver = context.contentResolver
+        try {
+            val uri = write(context, name, "image/vnd.radiance", body)
+            val kept = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            if (kept == name) return "${Environment.DIRECTORY_PICTURES}/$ALBUM/$name"
+            Log.w(TAG, "The album renamed $name to $kept")
+            runCatching { resolver.delete(uri, null, null) }
+        } catch (e: Exception) {
+            Log.w(TAG, "The album would not take $name", e)
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$ALBUM")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = resolver.insert(collection, values) ?: throw IOException("MediaStore refused to create $name")
+        try {
+            val stream = resolver.openOutputStream(uri) ?: throw IOException("Cannot open $name for writing")
+            stream.use(body)
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return "${Environment.DIRECTORY_DOWNLOADS}/$ALBUM/$name"
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    }
+
     /** @return the MediaStore row the bytes landed in, so EXIF can be added to it afterwards. */
     private fun write(
         context: Context,

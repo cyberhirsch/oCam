@@ -26,6 +26,7 @@ import com.ocam.camera.Subject
 import com.ocam.lut.LutFile
 import com.ocam.lut.LutPipeline
 import com.ocam.lut.LutStore
+import com.ocam.sequence.PanoramaKind
 import com.ocam.sequence.SequenceMode
 import com.ocam.sequence.SequenceOptions
 import com.ocam.sequence.SequenceProgress
@@ -1015,6 +1016,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         if (_state.value.sequence != null) return
         updateSequenceOptions { it.copy(lapseSeconds = seconds) }
     }
+
+    /** Whether a panorama is one row along the horizon or a whole sphere. Not while one is being taken. */
+    fun setPanoramaKind(kind: PanoramaKind) {
+        if (_state.value.sequence != null) return
+        updateSequenceOptions { it.copy(panoKind = kind) }
+    }
+
+    /** The motion sensor's rotation matrix, for the guide a panorama draws over the picture. */
+    fun panoramaAttitude(out: FloatArray): Boolean = controller.pose.attitude(out)
 
     fun setVolumeKeys(target: VolumeKeys) = updateAids { it.copy(volumeKeys = target) }
 

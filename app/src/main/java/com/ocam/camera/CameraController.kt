@@ -36,6 +36,7 @@ import com.ocam.lut.LutPipeline
 import com.ocam.lut.StillGrader
 import com.ocam.sequence.BracketPlan
 import com.ocam.sequence.BracketRun
+import com.ocam.sequence.PanoramaKind
 import com.ocam.sequence.PanoramaPlan
 import com.ocam.sequence.PanoramaRun
 import com.ocam.sequence.SequenceMode
@@ -50,6 +51,7 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.RandomAccessFile
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -88,7 +90,7 @@ private const val MAX_MERGE_PIXELS = 13_000_000L
 /** A merged stream slower than this would leave gaps in moving light. */
 private const val MERGE_FRAME_DURATION_NS = 100_000_000L
 
-/** A shutter longer than this smears a sweep of a panorama. */
+/** A shutter longer than this smears a frame of a panorama taken out of the hand. */
 private const val SWEEP_BLUR_NS = 33_000_000L
 
 /**
@@ -1306,7 +1308,7 @@ class CameraController(context: Context, private val listener: Listener) {
             return
         }
         if (sequenceMode.panorama) {
-            startPanorama(camera, active, preview, reader)
+            startPanorama(options, camera, active, preview, reader)
             return
         }
 
@@ -1677,10 +1679,13 @@ class CameraController(context: Context, private val listener: Listener) {
     }
 
     /**
-     * A stream of frames as the camera turns, of which only those far enough on are kept. Everything
-     * about the exposure stays as set, which is what lets the frames join without any evening out.
+     * A panorama led from target to target. The preview goes on as it was, and each of its frames
+     * is a moment to look at where the phone is pointing; when the lens rests on a target the
+     * camera is asked for that target's frames by themselves. Everything about the exposure stays
+     * as set, which is what lets the frames join without any evening out.
      */
     private fun startPanorama(
+        options: SequenceOptions,
         camera: CameraDevice,
         active: CameraCaptureSession,
         preview: Surface,
@@ -1691,37 +1696,48 @@ class CameraController(context: Context, private val listener: Listener) {
             return
         }
         if (!pose.canSenseMotion) {
-            listener.onError("This phone has no motion sensor to follow the sweep with")
+            listener.onError("This phone has no motion sensor to follow the lens with")
             return
         }
         val focal = focalInPixels(reader.width, reader.height)
-        if (focal == null) {
+        val previewFocal = focalInPixels(previewSize.width, previewSize.height)
+        if (focal == null || previewFocal == null) {
             listener.onError("This lens does not say how wide it is")
             return
         }
         pose.holdMotion(true)
-        if (pose.heading() == null) {
+        if (!pose.attitude(panoramaAttitude)) {
             listener.onStatus("The motion sensor is still starting; try again")
             return
         }
         val current = settings
         val exposure = capabilities.exposureTimeRange?.clamp(current.exposureTimeNs)
             ?: current.exposureTimeNs
+        val sphere = options.panoKind == PanoramaKind.SPHERE
+        // The preview as the phone's own axes have it: the sensor's long side lies along y on a
+        // phone whose sensor is turned a quarter, which is nearly every one.
+        val quarter = sensorOrientation % 180 != 0
+        val previewAlongX = if (quarter) previewSize.height else previewSize.width
+        val previewAlongY = if (quarter) previewSize.width else previewSize.height
         val run = PanoramaRun(
             context = appContext,
             width = reader.width,
             height = reader.height,
             plan = PanoramaPlan(
                 baseName = PhotoStore.newBaseName(System.currentTimeMillis()),
+                kind = options.panoKind,
                 turnDegrees = outputOrientation(),
                 pose = if (current.recordPose) pose.current() else Pose.NONE,
                 iso = capabilities.isoRange?.clamp(current.iso) ?: current.iso,
                 exposureNs = exposure,
                 focal = focal,
                 sensorOrientation = sensorOrientation,
+                stops = if (sphere) bracketStops(options.hdrFrames, options.hdrSpread.toFloat()) else listOf(0f),
+                previewTanHalfX = previewAlongX / 2f / previewFocal,
+                previewTanHalfY = previewAlongY / 2f / previewFocal,
+                knownCurve = sphere && canPresetToneCurve(),
             ),
             film = { film },
-            heading = pose::heading,
             onProgress = listener::onSequence,
             onStatus = listener::onStatus,
             onSaved = { listener.onStatus("Saved $it") },
@@ -1730,20 +1746,15 @@ class CameraController(context: Context, private val listener: Listener) {
         try {
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             builder.addTarget(preview)
-            builder.addTarget(reader.surface)
             applySettings(builder)
-            // A stabiliser would fight the sweep, and shift each frame by an amount nobody reports.
-            builder.set(
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
-            )
+            holdForPanorama(builder)
             panorama = run
             mergingPanorama = run
             capturing = true
-            active.setRepeatingRequest(builder.build(), runCallback, cameraHandler)
+            active.setRepeatingRequest(builder.build(), panoramaPreviewCallback, cameraHandler)
             mergeHandler.post { run.publish() }
             if (exposure > SWEEP_BLUR_NS) {
-                listener.onStatus("A shutter this long will smear as the camera turns")
+                listener.onStatus("A shutter this long will smear unless the phone is on a tripod")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Cannot start the panorama", e)
@@ -1751,6 +1762,126 @@ class CameraController(context: Context, private val listener: Listener) {
             mergingPanorama = null
             capturing = false
             listener.onError("Cannot start: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * What every request of a panorama has on top of the settings. A stabiliser would shift each
+     * frame by an amount nobody reports, and a white balance still being worked out would give each
+     * target a colour of its own; locked, it keeps what it had arrived at when the shutter was
+     * pressed. Focus and exposure were already taken off auto before the run began.
+     */
+    private fun holdForPanorama(builder: CaptureRequest.Builder) {
+        builder.set(
+            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+            CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+        )
+        builder.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+    }
+
+    /** Whether this lens can be told which tone curve to develop a frame with. */
+    private fun canPresetToneCurve(): Boolean =
+        characteristics?.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+            ?.contains(CameraMetadata.TONEMAP_MODE_PRESET_CURVE) == true
+
+    /**
+     * The frames for the target the lens is resting on: one at the exposure set for a cylinder, a
+     * bracket around it for a sphere, straight after each other and to the merge stream alone, so
+     * the preview only misses them. A sphere's are asked for in sRGB's own tone curve where the
+     * lens allows it, because that curve is the one undone to get back to light, and a camera's
+     * own choice of curve is not something it tells anybody.
+     */
+    private fun shootPanorama(run: PanoramaRun, plan: PanoramaPlan) {
+        if (panorama !== run) return
+        val camera = device
+        val active = session
+        val reader = mergeReader
+        if (camera == null || active == null || reader == null) return
+        try {
+            val isos = capabilities.isoRange
+            val times = capabilities.exposureTimeRange
+            val requests = plan.stops.map { stop ->
+                val (frameIso, frameExposure) = bracketExposure(
+                    plan.iso, plan.exposureNs, stop,
+                    isos?.lower ?: plan.iso, isos?.upper ?: plan.iso,
+                    times?.lower ?: plan.exposureNs, times?.upper ?: plan.exposureNs,
+                )
+                camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).run {
+                    addTarget(reader.surface)
+                    applySettings(this)
+                    holdForPanorama(this)
+                    set(CaptureRequest.SENSOR_SENSITIVITY, frameIso)
+                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, frameExposure)
+                    set(CaptureRequest.SENSOR_FRAME_DURATION, frameExposure)
+                    if (plan.knownCurve) {
+                        set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
+                        set(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
+                    }
+                    setTag(run)
+                    build()
+                }
+            }
+            active.captureBurst(requests, panoramaCallback, cameraHandler)
+        } catch (e: Exception) {
+            Log.e(TAG, "Cannot take a frame of the panorama", e)
+            mergeHandler.post { run.shotRefused() }
+        }
+    }
+
+    private val panoramaAttitude = FloatArray(9)
+    private val panoramaLooking = AtomicBoolean(false)
+
+    /** Every frame of the preview is a look at where the phone is, on the thread the run lives on. */
+    private val panoramaPreviewCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            publishLiveValues(result)
+            val run = panorama ?: return
+            // One look at a time: a run busy writing a frame must not find a queue of them after.
+            if (!panoramaLooking.compareAndSet(false, true)) return
+            mergeHandler.post {
+                panoramaLooking.set(false)
+                if (mergingPanorama !== run || !pose.attitude(panoramaAttitude)) return@post
+                when (run.tick(panoramaAttitude, pose.turnRate, SystemClock.uptimeMillis())) {
+                    PanoramaRun.Step.SHOOT -> cameraHandler.post { shootPanorama(run, run.plan) }
+                    PanoramaRun.Step.DONE -> endPanoramaIfDone(run, true)
+                    PanoramaRun.Step.WAIT -> Unit
+                }
+            }
+        }
+    }
+
+    private fun endPanoramaIfDone(run: PanoramaRun, done: Boolean) {
+        if (done) cameraHandler.post { if (panorama === run) endPanorama() }
+    }
+
+    private val panoramaCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            val run = request.tag as? PanoramaRun ?: return
+            val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+            val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+                ?: request.get(CaptureRequest.SENSOR_SENSITIVITY) ?: return
+            val exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                ?: request.get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: return
+            mergeHandler.post {
+                if (mergingPanorama === run) endPanoramaIfDone(run, run.offerReading(timestamp, iso, exposure))
+            }
+        }
+
+        override fun onCaptureFailed(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            failure: CaptureFailure,
+        ) {
+            val run = request.tag as? PanoramaRun ?: return
+            mergeHandler.post { if (mergingPanorama === run) endPanoramaIfDone(run, run.offerFailure()) }
         }
     }
 
@@ -1811,9 +1942,7 @@ class CameraController(context: Context, private val listener: Listener) {
             if (taking != null) {
                 endBracketIfDone(taking, taking.offer(image))
             } else if (sweeping != null) {
-                if (sweeping.offer(image)) {
-                    cameraHandler.post { if (panorama === sweeping) endPanorama() }
-                }
+                endPanoramaIfDone(sweeping, sweeping.offer(image))
             } else if (run != null && run.offer(image)) {
                 cameraHandler.post { if (sequence === run) endRun() }
             }

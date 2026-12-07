@@ -173,7 +173,7 @@ fun CameraScreen(viewModel: CameraViewModel, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf<ValueKind?>(null) }
     val running = state.sequence != null
     LaunchedEffect(running) { if (running) open = null }
-    // The rate belongs to video and to a timelapse; it has nothing to show in any other mode.
+    // The cell beside the shutter means something else in each mode that has one, and nothing in the rest.
     LaunchedEffect(state.sequenceMode) { if (open == ValueKind.RATE) open = null }
 
     // Sound is asked for when video is first chosen, not when the app starts. Refused, video
@@ -397,6 +397,9 @@ private fun CameraPreview(
             // A video is the live frame itself, so there is nothing to lay over it.
             state.sequence?.takeIf { !it.mode.video }?.let {
                 SequenceOverlay(it, viewModel::toggleSequenceHold, Modifier.fillMaxSize(), labelTop)
+            }
+            state.sequence?.guide?.let {
+                PanoramaGuideOverlay(it, viewModel::panoramaAttitude, Modifier.fillMaxSize())
             }
 
             // Composition aids stay at the frame's own scale: they describe the picture, not

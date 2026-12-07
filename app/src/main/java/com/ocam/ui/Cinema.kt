@@ -69,6 +69,7 @@ import kotlin.math.roundToInt
 import com.ocam.camera.shutterStopsNs
 import com.ocam.sequence.LAPSE_SECONDS
 import com.ocam.sequence.SHUTTER_ANGLES
+import com.ocam.sequence.PanoramaKind
 import com.ocam.sequence.SequenceMode
 import com.ocam.sequence.angleExposureNs
 import com.ocam.sequence.exposureAngle
@@ -97,7 +98,10 @@ enum class ValueKind(val label: String) {
     ISO("ISO"),
     WHITE("WB"),
     FOCUS("FOCUS"),
-    /** How often: frames a second in video, seconds between pictures in a timelapse. */
+    /**
+     * What a mode has beside its shutter: frames a second in video, seconds between pictures in a
+     * timelapse, and which kind of panorama in PANO.
+     */
     RATE("FPS"),
 }
 
@@ -226,6 +230,14 @@ fun ValueBar(
                     Cell(ValueKind.SPEED, formatAngle(options.lapseAngle), true)
                     ValueCell(
                         label = "EVERY", value = "${options.lapseSeconds}s",
+                        chosen = open == ValueKind.RATE, available = true,
+                        onClick = { onOpen(ValueKind.RATE) },
+                    )
+                }
+                mode.panorama -> {
+                    Cell(ValueKind.SPEED, formatShutter(shutter), caps.supportsManualShutter, settings.autoShutter)
+                    ValueCell(
+                        label = "KIND", value = options.panoKind.label,
                         chosen = open == ValueKind.RATE, available = true,
                         onClick = { onOpen(ValueKind.RATE) },
                     )
@@ -587,7 +599,20 @@ fun PresetStrip(state: CameraUiState, viewModel: CameraViewModel, kind: ValueKin
                         selected = LAPSE_SECONDS.indexOf(options.lapseSeconds),
                         onPick = { viewModel.setLapseSeconds(LAPSE_SECONDS[it]) },
                     )
-                    else -> StripNote("Only video and a timelapse have a rate")
+                    state.sequenceMode.panorama -> {
+                        val kinds = PanoramaKind.entries
+                        Chips(
+                            labels = kinds.map {
+                                when (it) {
+                                    PanoramaKind.CYLINDER -> "CYLINDER"
+                                    PanoramaKind.SPHERE -> "SPHERE · HDRI"
+                                }
+                            },
+                            selected = kinds.indexOf(options.panoKind),
+                            onPick = { viewModel.setPanoramaKind(kinds[it]) },
+                        )
+                    }
+                    else -> StripNote("Only video, a timelapse and a panorama have this")
                 }
             }
             ValueKind.WHITE -> {

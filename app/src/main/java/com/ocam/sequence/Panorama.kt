@@ -2,7 +2,6 @@ package com.ocam.sequence
 
 import kotlin.math.abs
 import kotlin.math.atan
-import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -513,54 +512,6 @@ internal fun largestCovered(covered: BooleanArray, width: Int, height: Int): Cov
         }
     }
     return best
-}
-
-/**
- * How far to turn between frames of a sweep, in degrees: four tenths of what the frame takes in, so
- * each overlaps the last by six tenths, which leaves room to lay a seam away from the moving subject.
- */
-fun panoramaStepDegrees(focal: Float, uprightWidth: Int): Float =
-    Math.toDegrees(2.0 * atan2(uprightWidth / 2.0, focal.toDouble())).toFloat() * 0.4f
-
-/**
- * Decides which frames of a stream to keep, from the way the lens is pointing. The first frame is
- * always kept. The first turn sets the direction, and after that only further progress counts, so
- * swinging back a little does not lay frames over each other.
- */
-class PanoramaTrigger(private val stepDegrees: Float) {
-    private var lastYaw = Float.NaN
-    private var direction = 0
-
-    /** How far the sweep has come, in degrees. */
-    var swept = 0f
-        private set
-
-    /** Whether the last frame kept was further on than it should have been. */
-    var tooFast = false
-        private set
-
-    /** Whether the sweep has come all the way around. */
-    val complete: Boolean get() = swept >= 360f - stepDegrees
-
-    fun offer(yawDegrees: Float): Boolean {
-        if (lastYaw.isNaN()) {
-            lastYaw = yawDegrees
-            return true
-        }
-        val turned = wrappedDegrees(yawDegrees - lastYaw)
-        if (abs(turned) < stepDegrees) return false
-        if (direction == 0) direction = if (turned > 0f) 1 else -1
-        if (turned * direction < 0f) return false
-        tooFast = abs(turned) > stepDegrees * TOO_FAR
-        swept += abs(turned)
-        lastYaw = yawDegrees
-        return true
-    }
-
-    private companion object {
-        /** Past this, neighbours overlap by a third of a frame or less. */
-        const val TOO_FAR = 1.6f
-    }
 }
 
 /** How many pixels a canvas may hold in [freeBytes], leaving room for what stitching keeps beside it. */
