@@ -203,3 +203,36 @@ Not yet tried on a phone.
 - White balance is one slider with DAY, TUN and AUTO. SHD and the drag on the frame (ADJ, and with
   it tint) are no longer reachable.
 - Focus peaking is gone. Settings fill the screen and have tabs.
+
+## Outside the roadmap: guided panoramas, and a sphere that writes an HDRI
+
+Not yet tried on a phone: the emulator's camera has no manual sensor, so PANO does not start there.
+What is tested is the arithmetic; what only compiles is everything that touches the camera, the
+motion sensor, the screen and MediaStore.
+
+- PANO has a KIND beside the shutter speed: CYL or SPHERE, kept in the settings. The free sweep and
+  its trigger are gone. A ring in the middle, dots in the world, an arrow to the nearest dot, a
+  horizon line for the cylinder, hints for roll, tilt and movement, and "n of m" in the label.
+- The dots are drawn from the game rotation vector at the screen's own rate; the run looks at the
+  same reading once per preview frame. The 10 Hz reading the other modes stamp files from is as it was.
+- A frame is taken when the ring is within 2.5 degrees of a dot, the phone is within 5 degrees of
+  level and has been still for a fifth of a second. Each target's frames are a burst of their own to
+  the merge stream; the preview is no longer copied frame by frame during a panorama.
+- Cylinder: targets 0.4 of a frame apart, either direction, stitched by PanoramaStitcher as before.
+- Sphere: rows worked out from the lens and checked to cover every direction with 15% of each frame
+  held back. A bracket per target (frames and spread from HDR's settings), kept in the cache at the
+  resolution of the output. White balance is locked for the run, in both kinds.
+- Output: Radiance .hdr, equirectangular, and a tone mapped JPEG. The .hdr is tried in Pictures/oCam
+  and falls back to Download/oCam. In review the .hdr shows as a second file of the shot, which it
+  cannot draw.
+- Test on a phone, first of all: that the dots move the right way as the phone turns, upright and on
+  its side, and that a dot sits still on the thing it was first drawn over. The mapping from the
+  sensor's axes to the screen and to the frame is worked out, not measured.
+- Then: whether MediaStore keeps the .hdr in Pictures or sends it to Download; whether the lens takes
+  the sRGB tone curve (the app says when it does not) and what Blender makes of the brightness;
+  whether a bracket burst beside the running preview arrives whole and how long the preview stalls;
+  whether "the phone moved" comes up too often out of the hand; time and memory to lay on thirty
+  brackets; the seam at the back of the sphere and the poles.
+- Not built: adjusting all frames together, closing the loop of a cylinder, leaving the tripod or
+  the photographer out of the nadir, 360 metadata on the JPEG, a film simulation on the sphere's
+  JPEG, picking up a run again after leaving the app.

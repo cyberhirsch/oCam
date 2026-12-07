@@ -152,14 +152,52 @@ on the preview only; the file is not graded.
 30 fps MP4. Its shutter is an angle too, of the interval: at 180° and two seconds, each picture is
 the average of the light over one second, which is shown beside the slider.
 
-**Panorama.** Press in `PANO` and turn on the spot, sideways, with the phone held either way up. A
-frame is kept each time the camera has turned by four tenths of what a frame takes in, as the motion
-sensor reports it, and goes to the app's cache. A press stops the sweep, as does a full turn, and only
-then is it stitched, which takes a few seconds per frame: frames are laid on a cylinder, placed by the
-sensor and then lined up by comparing them, and joined along the seam where they differ least, so that
-something moving past appears once. Where a frame has too little in it to compare, such as clear sky,
-the sensor's word stands, and the app says how many joins that was. The picture is cropped to the
-largest rectangle every point of which was seen, so a steadier sweep keeps more of it.
+**Panorama.** `PANO` leads the lens from one place to the next, as phones do. `KIND`, beside the
+shutter speed, chooses between a cylinder and a sphere. Press the shutter with the lens near the
+horizon: where it points then is where everything is counted from. A ring stays in the middle of the
+frame and dots are drawn over the live picture where they are in the world, so they move as the
+phone turns. Bring the ring onto a dot and hold still, and the frame is taken by itself; the dot
+shrinks, the next ones appear, and the counter says how many of how many are done. An arrow from
+the ring points to the nearest dot when none is in the frame, and a line under it says when the
+phone is turned about its lens, off the horizon or still moving. A press of the shutter stops early
+and keeps what there is.
+
+A cylinder is one row of dots along the horizon, with a line across the picture where the horizon
+is. Neighbours are four tenths of a frame apart, the first step picks the direction, and a full turn
+ends it. The frames go to the app's cache and are stitched at the end, which takes a few seconds per
+frame: they are laid on a cylinder, placed by the motion sensor and then lined up by comparing them,
+and joined along the seam where they differ least, so that something moving past appears once. Where
+a frame has too little in it to compare, such as clear sky, the sensor's word stands, and the app
+says how many joins that was. The picture is cropped to the largest rectangle every point of which
+was seen, and saved as a JPEG.
+
+A sphere is rows of dots at several heights and one straight up and one straight down, as many as it
+takes for this lens to see every direction with a quarter of each frame shared with its neighbours:
+about thirty with a main camera, under twenty with a wide one, which is the lens to use, and
+far too many with a tele. Any dot
+beside one already taken can be next. At each, a bracket is taken as in `HDR`, with the number of
+frames and the spread set there, and with focus, white balance, ISO and the middle shutter speed the
+same for the whole sphere; a phone that moves during a bracket has it taken again. At the end each
+bracket is turned back into light and laid onto a picture of the whole sphere, twice as wide as it
+is high, with the first frame in the middle. Each frame goes where the motion sensor said the phone
+was pointing and is then lined up against what is already there; frames with too little in them to
+compare stay where the sensor put them, and the app says how many. There is no adjustment of all the
+frames together, so things near the camera can double, and a tripod with the lens over its axis
+helps more than anything else. Overlaps are averaged, each frame counting most in its middle.
+
+What a sphere writes is `IMG_….hdr`, a Radiance file, which is what Blender and Unreal take for an
+HDRI, and a tone mapped `IMG_….jpg` of it for review. The `.hdr` goes into `Pictures/oCam` beside
+the JPEG where Android accepts that type there, and into `Download/oCam` where it does not; the app
+says which. Its size comes from the lens and from the memory the phone gives the app, around 4000
+by 2000 on most.
+
+The light in the `.hdr` is linear and relative, not measured. A camera's frames are made for a
+screen, so the curve they were encoded with is undone before a bracket is merged: sRGB's, which the
+frames are asked for where the lens allows it, and assumed where it does not, in which case the app
+says so. One is the light that just reached white at the exposure set; a lamp eight times as bright
+is eight. Nothing calibrates that against real units, the colours are the camera's own after white
+balance, and a light that is white even in the darkest frame of the bracket, the sun above all, is
+recorded as dimmer than it was. It lights a scene and gives it reflections; it does not measure one.
 
 Exposure, focus and white balance stay as set, so set them for the brightest part you mean to keep. It
 turns one way only and does not close a full turn into a seamless loop, or carry the metadata for a
@@ -320,7 +358,12 @@ sequence/
   ImageAligner      lines two pictures up; no Android in it, and tested
   ShutterAngle      degrees to time and back, for video and timelapse; no Android in it, and tested
   Panorama          the cylinder, the seams and the canvas; no Android in it, and tested
-  PanoramaRun       one sweep: frames to the cache as it turns, one picture out when it stops
+  Sphere            directions, attitudes and where the targets go; no Android in it, and tested
+  PanoramaGuide     which target is next and when the lens is on it; no Android in it, and tested
+  Radiance          a bracket back into light, and light onto a screen; no Android in it, and tested
+  SphereCanvas      frames laid onto the whole sphere and lined up there; no Android in it, and tested
+  Rgbe              the .hdr file's bytes; no Android in it, and tested
+  PanoramaRun       one panorama: frames to the cache target by target, a JPEG or an HDRI at the end
 io/
   PhotoShots        files into shots; no Android in it, and tested
   PhotoLibrary      reads back and deletes what PhotoStore wrote
