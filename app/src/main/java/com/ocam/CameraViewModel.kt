@@ -396,6 +396,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         if (replaces || film != null) restartPreview() else openIfReady()
     }
 
+    /** The view changed size and took its texture's buffer with it; a look draws at the frame's. */
+    fun onSurfaceSizeChanged(texture: SurfaceTexture) {
+        if (texture === surface) film?.holdSize()
+    }
+
     fun onSurfaceDestroyed(texture: SurfaceTexture) {
         // A view that has already been replaced takes nothing with it.
         if (texture !== surface) return

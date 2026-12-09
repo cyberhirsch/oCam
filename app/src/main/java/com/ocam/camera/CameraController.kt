@@ -717,6 +717,11 @@ class CameraController(context: Context, private val listener: Listener) {
                 .apply { setOnImageAvailableListener(mergeAvailable, mergeHandler) }
         }
 
+        // A view sets its texture to its own size in pixels whenever it is laid out, and a session
+        // takes whatever size the texture has when it is built: said again every time, or the lens
+        // is asked for the shape of the screen and answers with the nearest stream it has.
+        currentTexture?.setDefaultBufferSize(previewSize.width, previewSize.height)
+
         try {
             plan.video?.let { size ->
                 recorderSurface = MediaCodec.createPersistentInputSurface().also { prime(it, size) }

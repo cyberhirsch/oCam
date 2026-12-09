@@ -491,7 +491,7 @@ private fun PreviewTexture(
                         texture: SurfaceTexture,
                         width: Int,
                         height: Int,
-                    ) = Unit
+                    ) = viewModel.onSurfaceSizeChanged(texture)
 
                     override fun onSurfaceTextureDestroyed(
                         texture: SurfaceTexture,

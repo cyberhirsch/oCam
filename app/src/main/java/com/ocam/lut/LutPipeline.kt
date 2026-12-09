@@ -112,6 +112,15 @@ class LutPipeline(initial: CubeLut) {
         }
     }
 
+    /**
+     * The view was laid out again, and set its texture to its own size in pixels as it did. What
+     * is drawn is still the camera's frame, so the buffer goes back to the frame's size.
+     */
+    fun holdSize() {
+        if (released) return
+        runOnGlThread { outputTexture?.setDefaultBufferSize(frameWidth, frameHeight) }
+    }
+
     /** Swap in another table without rebuilding anything: same pipeline, different numbers. */
     fun setLut(lut: CubeLut) {
         pendingLut = lut
