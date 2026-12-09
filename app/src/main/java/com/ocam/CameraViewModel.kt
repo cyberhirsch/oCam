@@ -16,6 +16,7 @@ import com.ocam.camera.CameraController
 import com.ocam.camera.formatChoices
 import com.ocam.camera.Diagnostics
 import com.ocam.camera.LensMemory
+import com.ocam.camera.ToneProfile
 import com.ocam.camera.CaptureFormat
 import com.ocam.camera.CaptureSettings
 import com.ocam.camera.Lens
@@ -220,6 +221,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
                 },
                 settings = it.settings.copy(
                     undistort = appSettings.undistort,
+                    toneProfile = appSettings.toneProfile,
                     recordPose = appSettings.recordPose,
                 ),
             )
@@ -591,6 +593,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
     fun setUndistort(enabled: Boolean) {
         appSettings.undistort = enabled
         updateSettings { it.copy(undistort = enabled) }
+    }
+
+    /**
+     * Which curve the camera develops JPEG and HEIC with, and the preview to match. A lens that
+     * takes no curve keeps the phone's own, and the choice waits for one that does.
+     */
+    fun setToneProfile(profile: ToneProfile) {
+        appSettings.toneProfile = profile
+        val usable = if (_state.value.capabilities.supportsToneCurve) profile else ToneProfile.STANDARD
+        updateSettings { it.copy(toneProfile = usable) }
     }
 
     /**
@@ -1360,6 +1372,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
             autoIso = settings.autoIso && capabilities.supportsManualIso,
             autoShutter = settings.autoShutter && capabilities.supportsManualShutter,
             torch = settings.torch && capabilities.hasFlash,
+            // Asked for again on every lens: one that takes no curve must not forget the choice.
+            toneProfile = if (capabilities.supportsToneCurve) appSettings.toneProfile
+            else ToneProfile.STANDARD,
             iso = capabilities.isoRange?.clamp(settings.iso) ?: settings.iso,
             exposureTimeNs = capabilities.exposureTimeRange?.clamp(settings.exposureTimeNs)
                 ?: settings.exposureTimeNs,

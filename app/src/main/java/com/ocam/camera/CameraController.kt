@@ -15,6 +15,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.ColorSpaceTransform
+import android.hardware.camera2.params.TonemapCurve
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.RggbChannelVector
@@ -971,6 +972,28 @@ class CameraController(context: Context, private val listener: Listener) {
         // a DNG is the sensor's own pixels, and carries the coefficients for a converter to use.
         if (caps.supportsUndistort) {
             builder.set(CaptureRequest.DISTORTION_CORRECTION_MODE, distortionMode(current))
+        }
+
+        // A curve of ours replaces the phone's on everything it develops - the preview, so it
+        // shows what the file will hold, as much as the shot. The meter is moved down with it:
+        // the stop of highlights the curve has room for only exists if it was not burnt out. An
+        // exposure set by hand is left where it was put.
+        if (caps.supportsToneCurve) {
+            val curve = ToneCurve.points(current.toneProfile, caps.maxCurvePoints)
+            if (curve != null) {
+                builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+                builder.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(curve, curve, curve))
+            }
+            caps.compensationRange?.let { range ->
+                val metered =
+                    builder.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_ON
+                builder.set(
+                    CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                    if (curve != null && metered) {
+                        ToneCurve.compensationSteps(caps.compensationStepEv, range.lower, range.upper)
+                    } else 0,
+                )
+            }
         }
 
         // DngCreator turns the lens shading map in the capture result into the DNG's shading

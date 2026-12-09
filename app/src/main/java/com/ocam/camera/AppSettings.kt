@@ -37,6 +37,13 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_UNDISTORT, true)
         set(value) = prefs.edit().putBoolean(KEY_UNDISTORT, value).apply()
 
+    /** The curve JPEG and HEIC are developed with. The phone's own until another is chosen. */
+    var toneProfile: ToneProfile
+        get() = prefs.getString(KEY_TONE, null)
+            ?.let { name -> ToneProfile.entries.firstOrNull { it.name == name } }
+            ?: ToneProfile.STANDARD
+        set(value) = prefs.edit().putString(KEY_TONE, value.name).apply()
+
     /**
      * Whether to write position and heading into the photographs. On by default, but it only has
      * anything to write once the location permission has been granted - and it can be switched
@@ -148,6 +155,7 @@ class AppSettings(context: Context) {
         const val KEY_HEIC = "save_heic"
         const val KEY_RAW = "save_raw"
         const val KEY_UNDISTORT = "undistort"
+        const val KEY_TONE = "tone_profile"
         const val KEY_POSE = "record_pose"
         const val KEY_LUT = "lut_name"
         const val KEY_HIDDEN = "hidden_lenses"

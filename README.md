@@ -63,6 +63,16 @@ It never touches RAW - a DNG is the sensor's own pixels, and the coefficients tr
 file for a converter to apply. So a corrected JPEG and its DNG are the same photograph with
 different geometry, on purpose.
 
+**Tone.** `PROFILE` in settings chooses the curve the camera develops JPEG and HEIC with, on
+lenses that take a curve at all. `STD` is the phone's own. The other two expose a stop darker
+when the camera meters - an exposure set by hand stays where it was put - so a stop more of the
+highlights survives, and hand the camera a curve for it. `WIDE` develops back to an ordinary
+sRGB picture with that stop rolled off above white, so film simulations work as they always
+did. `LOG` keeps the picture flat: `y = ln(1 + 40x) / ln(41)`, with `x` the sensor's linear
+signal from nought to one, and scene light `2x`; middle grey lands at 0.41. A film simulation
+is applied to the flat picture, so under `LOG` it has to be one made for log input. The preview
+shows the same curve. It is still an 8-bit file, and the DNG is untouched.
+
 Focus and metering rectangles move with it: those are read in the corrected coordinate space
 while correction is on and the pre-correction one while it is off, so a tap lands where it
 was aimed either way.

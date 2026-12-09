@@ -47,6 +47,7 @@ import com.ocam.camera.CropFrame
 import com.ocam.camera.GridMode
 import com.ocam.camera.Lens
 import com.ocam.camera.SelfTimer
+import com.ocam.camera.ToneProfile
 import com.ocam.sequence.HDR_FRAMES
 import com.ocam.sequence.HDR_SPREADS
 import com.ocam.camera.VolumeKeys
@@ -171,6 +172,39 @@ fun SettingsSheet(state: CameraUiState, viewModel: CameraViewModel, onClose: () 
                         enabled = state.settings.undistort,
                         available = state.capabilities.supportsUndistort,
                         onChange = viewModel::setUndistort,
+                    )
+
+                    Text(
+                        text = "Tone",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 22.dp, bottom = 4.dp),
+                    )
+                    if (state.capabilities.supportsToneCurve) {
+                        ChoiceRow(
+                            name = "PROFILE",
+                            options = ToneProfile.entries,
+                            label = { it.label },
+                            selected = state.settings.toneProfile,
+                            onSelect = viewModel::setToneProfile,
+                        )
+                    }
+                    Text(
+                        text = when {
+                            !state.capabilities.supportsToneCurve ->
+                                "This lens develops with its own curve only"
+                            state.settings.toneProfile == ToneProfile.WIDE ->
+                                "Exposed a stop darker and developed back to an ordinary picture, " +
+                                    "with the extra stop of highlights rolled off. A film simulation " +
+                                    "goes on top as usual. DNG is not affected."
+                            state.settings.toneProfile == ToneProfile.LOG ->
+                                "Exposed a stop darker and kept flat, on the preview as well as in " +
+                                    "JPEG and HEIC. A film simulation is applied to the flat picture, " +
+                                    "so it has to be one made for log. DNG is not affected."
+                            else -> "The phone's own development"
+                        },
+                        color = Color(0x77FFFFFF),
+                        fontSize = 10.sp,
                     )
 
                     Text(

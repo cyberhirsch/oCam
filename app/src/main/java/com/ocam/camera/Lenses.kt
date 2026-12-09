@@ -96,7 +96,18 @@ data class LensCapabilities(
     val hasFlash: Boolean,
     /** The frame rates this lens records video at, at some size or other. */
     val videoRates: List<Int> = emptyList(),
+    /** The TONEMAP_MODE values this camera accepts. */
+    val toneMapModes: Set<Int> = emptySet(),
+    /** How many points a tone curve handed to it may have. */
+    val maxCurvePoints: Int = 0,
+    /** One step of the meter's compensation, in stops, and how many steps it allows either way. */
+    val compensationStepEv: Float = 0f,
+    val compensationRange: Range<Int>? = null,
 ) {
+    /** Whether this camera develops a frame with a curve it is handed, rather than only its own. */
+    val supportsToneCurve: Boolean
+        get() = CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE in toneMapModes && maxCurvePoints >= 2
+
     /** The named illuminants this camera offers, in the order they are shown. */
     val whiteBalancePresets: List<WhiteBalance>
         get() = WhiteBalance.entries.filter {
@@ -187,6 +198,11 @@ fun CameraCharacteristics.capabilities(): LensCapabilities {
         hasAutoFocus = afModes.any { it != CameraMetadata.CONTROL_AF_MODE_OFF },
         hasFlash = get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
         videoRates = VIDEO_RATES.filter { fps -> videoSizes().any { keepsUp(it, fps) } },
+        toneMapModes = get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+            ?.toList()?.toSet().orEmpty(),
+        maxCurvePoints = get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 0,
+        compensationStepEv = get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f,
+        compensationRange = get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE),
     )
 }
 

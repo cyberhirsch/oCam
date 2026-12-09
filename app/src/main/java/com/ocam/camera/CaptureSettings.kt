@@ -77,6 +77,8 @@ data class CaptureSettings(
     val aperture: Float? = null,
     /** Whether the camera should straighten its lens on the rendered image. Never on RAW. */
     val undistort: Boolean = true,
+    /** The curve the rendered image is developed with. Never RAW's. */
+    val toneProfile: ToneProfile = ToneProfile.STANDARD,
     /** Whether to write where the camera was and which way it pointed into the files. */
     val recordPose: Boolean = true,
     val format: CaptureFormat = CaptureFormat.JPEG,
