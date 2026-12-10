@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -108,7 +109,29 @@ object PhotoLibrary {
             Log.w(TAG, "Cannot decode ${row.name}", e)
             null
         }
-        return decoded ?: thumbnail(context, row, longSide / 2)
+        return decoded?.let { upright(context, row, it) } ?: thumbnail(context, row, longSide / 2)
+    }
+
+    /**
+     * A JPEG or HEIC comes out of the decoder already turned; a DNG does not - the raw decoder
+     * hands back the sensor's frame and leaves the orientation in the file unread. A sensor's
+     * frame is wider than it is tall, so one that is already tall has been turned after all.
+     */
+    private fun upright(context: Context, row: PhotoRow, decoded: Bitmap): Bitmap {
+        if (!row.name.endsWith(".dng", ignoreCase = true)) return decoded
+        val degrees = runCatching {
+            context.contentResolver.openInputStream(uri(row))?.use { ExifInterface(it).rotationDegrees }
+        }.getOrNull() ?: 0
+        val quarter = degrees == 90 || degrees == 270
+        if (degrees == 0 || (quarter && decoded.height > decoded.width)) return decoded
+        return try {
+            val turn = Matrix().apply { postRotate(degrees.toFloat()) }
+            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, turn, true)
+                .also { if (it !== decoded) decoded.recycle() }
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "No room to turn ${row.name}", e)
+            decoded
+        }
     }
 
     fun details(context: Context, row: PhotoRow): PhotoDetails? = runCatching {
