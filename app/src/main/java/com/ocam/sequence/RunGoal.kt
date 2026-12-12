@@ -4,6 +4,7 @@ import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -57,6 +58,9 @@ class RunLimits(
  */
 fun sustainablePeriodNs(limits: RunLimits): Long = max(limits.sensorFrameNs, limits.mergeCostNs * 3 / 2)
 
+/** How far under the meter a bulb's frames are exposed, in stops. */
+const val BULB_STOPS = -4f
+
 /** What a mode would like of its frames, before the lens and the phone have their say. */
 private class Wants(
     /** No point in frames coming faster than this. */
@@ -65,6 +69,8 @@ private class Wants(
     val slowestNs: Long,
     /** The sensitivity it would lengthen its frames to get down to. */
     val iso: Int,
+    /** How much brighter than metered its frames should be; darker if negative. */
+    val stops: Float = 0f,
 )
 
 private fun wantsOf(mode: SequenceMode, limits: RunLimits, targetNs: Long?): Wants = when (mode) {
@@ -82,6 +88,10 @@ private fun wantsOf(mode: SequenceMode, limits: RunLimits, targetNs: Long?): Wan
     )
     // Stars move a pixel in a few seconds, and a sky is dark: long frames, at four stops over the
     // lowest sensitivity, which is where a small sensor still has more stars than noise.
+    // Light that adds up must start from next to nothing, or the room itself fills the picture in
+    // a few frames: four stops under the meter leaves it a minute or so. Frames as for a painting,
+    // but at the lowest sensitivity they can be had at, because noise adds up as well.
+    SequenceMode.BULB -> Wants(66_666_667L, 500_000_000L, limits.isoMin, stops = BULB_STOPS)
     SequenceMode.TRAILS -> Wants(1_000_000_000L, 30_000_000_000L, min(limits.isoMax, limits.isoMin * 16))
     else -> Wants(0L, Long.MAX_VALUE, limits.isoMax)
 }
@@ -114,13 +124,14 @@ fun runGoal(
     targetNs: Long? = null,
 ): RunGoal {
     val floor = sustainablePeriodNs(limits)
-    val metered = iso.toDouble() * exposureNs
+    val asked = iso.toDouble() * exposureNs
     if (!free || mode.blend == null || mode.timelapse) {
         val exposure = exposureNs.coerceIn(limits.exposureMinNs, limits.exposureMaxNs)
         val period = max(exposure, floor)
         return RunGoal(period, exposure, iso.coerceIn(limits.isoMin, limits.isoMax), fills(exposure, period), 0f)
     }
     val wants = wantsOf(mode, limits, targetNs)
+    val metered = asked * 2.0.pow(wants.stops.toDouble())
     val fastest = max(floor, wants.fastestNs)
     var period = (metered / wants.iso).roundToLong().coerceIn(fastest, max(fastest, wants.slowestNs))
     var exposure = period.coerceIn(limits.exposureMinNs, limits.exposureMaxNs)
@@ -131,7 +142,7 @@ fun runGoal(
     }
     val set = sensitivity.roundToInt().coerceIn(limits.isoMin, limits.isoMax)
     period = max(period, exposure)
-    val stops = (ln(set.toDouble() * exposure / metered) / ln(2.0)).toFloat()
+    val stops = (ln(set.toDouble() * exposure / asked) / ln(2.0)).toFloat()
     return RunGoal(period, exposure, set, fills(exposure, period), if (kotlin.math.abs(stops) < 0.05f) 0f else stops)
 }
 

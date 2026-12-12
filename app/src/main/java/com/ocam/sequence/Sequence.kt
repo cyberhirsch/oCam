@@ -49,6 +49,11 @@ enum class SequenceMode(
         "PAINT", Blend.LIGHTEN, 3, true, 66_666_667L,
         "Light painting: the brightest light at each point stays. Shutter to start and to stop",
     ),
+    BULB(
+        "BULB", Blend.ADD, 4, true, 66_666_667L,
+        "Bulb: light adds up, as on a sensor left open, until a point is full and stays white. " +
+            "In the dark, on a tripod. Shutter to start and to stop",
+    ),
     LONG(
         "LONG", Blend.AVERAGE, 0, false, 0L,
         "Long exposure: frames averaged, as if through an ND filter. On a tripod",
@@ -65,7 +70,7 @@ enum class SequenceMode(
     ),
 }
 
-enum class Blend { LIGHTEN, AVERAGE }
+enum class Blend { LIGHTEN, AVERAGE, ADD }
 
 /** The standing choices for the modes that build a picture. */
 data class SequenceOptions(

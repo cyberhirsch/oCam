@@ -17,6 +17,24 @@ class RunGoalTest {
     private fun light(goal: RunGoal) = goal.iso.toDouble() * goal.exposureNs
 
     @Test
+    fun aBulbStartsFourStopsUnderTheMeterAtTheLowestSensitivity() {
+        // A dark room: half a second at ISO 6400. Sixteen times less light, and frames that fill.
+        val goal = runGoal(SequenceMode.BULB, 6400, 500 * ms, free = true, limits = limits())
+        assertEquals(BULB_STOPS, goal.stopsFromMeter, 0.1f)
+        assertEquals(500 * ms, goal.framePeriodNs)
+        assertEquals(400, goal.iso)
+        assertTrue(goal.fills)
+    }
+
+    @Test
+    fun aBulbSetByHandIsLeftAsItWasSet() {
+        val goal = runGoal(SequenceMode.BULB, 200, 250 * ms, free = false, limits = limits())
+        assertEquals(0f, goal.stopsFromMeter, 0f)
+        assertEquals(200, goal.iso)
+        assertEquals(250 * ms, goal.exposureNs)
+    }
+
+    @Test
     fun aFrameComesNoFasterThanThePhoneMergesOne() {
         assertEquals(100 * ms, sustainablePeriodNs(limits(mergeMs = 60)))
         // A slow merge sets the pace, with half as much again left over.

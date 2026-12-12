@@ -1,8 +1,12 @@
 package com.ocam.sequence
 
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.stream.IntStream
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Builds one picture out of any number of frames, in memory that does not grow with their number:
@@ -114,6 +118,7 @@ abstract class FrameMerger protected constructor(val width: Int, val height: Int
             when (mode.blend) {
                 Blend.LIGHTEN -> LightenMerger(width, height, mode.gate)
                 Blend.AVERAGE -> AverageMerger(width, height)
+                Blend.ADD -> AddMerger(width, height, mode.gate)
                 null -> throw IllegalArgumentException("$mode does not merge anything")
             }
     }
@@ -219,6 +224,118 @@ private class AverageMerger(width: Int, height: Int) : FrameMerger(width, height
 
     override fun chroma(index: Int): Int = (chromaSum[index] + frames / 2) / frames
 }
+
+/**
+ * What a sensor left open would have gathered: every frame's light added to the last, with nothing
+ * taken away for how many there were, so a stroke of light stays as bright as it was drawn.
+ *
+ * Light is added as light. The camera's samples are bent by a display curve, and adding those
+ * would make two dim strokes that cross far brighter than they were; each is straightened first
+ * and the sum bent back on the way out.
+ *
+ * A point holds one frame's white and no more, like the well of a pixel: a torch that lingers, or
+ * looks into the lens, fills its own spot and goes white there without making anything else
+ * darker. Under that ceiling the picture is levelled to the brightest point there is, by two stops
+ * at most, so a painting of dim strokes is not left in the dark.
+ *
+ * The sensor's floor is taken off each frame by [gate], or the noise of a long run would add up to
+ * grey. Colour is the average of what arrived, weighted by how bright it was, and pales to white
+ * as a point overflows.
+ */
+private class AddMerger(width: Int, height: Int, gate: Int) : FrameMerger(width, height) {
+
+    private val lumaSum = IntArray(width * height)
+    private val weightSum = IntArray(width / 2 * (height / 2))
+    private val vSum = IntArray(width / 2 * (height / 2))
+    private val uSum = IntArray(width / 2 * (height / 2))
+    private val brightest = AtomicInteger(0)
+
+    /** What a sample adds, in light, with the floor taken off. */
+    private val light = IntArray(256) { code ->
+        (ADD_FULL * (srgbToLinear(code / 255.0) - srgbToLinear(gate / 255.0))).roundToInt().coerceAtLeast(0)
+    }
+
+    /** Light as a share of white, in 1024ths, back to a sample. */
+    private val shown = ByteArray(1025) { (255.0 * linearToSrgb(it / 1024.0)).roundToInt().toByte() }
+
+    /** The light that is shown as white. */
+    private val white: Int get() = brightest.get().coerceIn(ADD_FULL / 4, ADD_FULL)
+
+    override fun first(y: ByteArray, vu: ByteArray) {
+        lumaSum.fill(0)
+        weightSum.fill(0)
+        vSum.fill(0)
+        uSum.fill(0)
+        brightest.set(0)
+        inBands(height) { from, to -> merge(y, vu, from, to) }
+    }
+
+    override fun merge(y: ByteArray, vu: ByteArray, fromRow: Int, toRow: Int) {
+        var peak = 0
+        var row = fromRow
+        while (row < toRow) {
+            val base = row * width
+            val chromaBase = row / 2 * width
+            val blockBase = row / 2 * (width / 2)
+            var column = 0
+            while (column < width) {
+                val a = base + column
+                val c = a + width
+                val l0 = light[y[a].toInt() and 0xFF]
+                val l1 = light[y[a + 1].toInt() and 0xFF]
+                val l2 = light[y[c].toInt() and 0xFF]
+                val l3 = light[y[c + 1].toInt() and 0xFF]
+                val weight = (l0 + l1 + l2 + l3) shr 4
+                if (weight > 0) {
+                    // Far past full nothing more can show, and the sums must not run over.
+                    if (lumaSum[a] < ADD_STOP) lumaSum[a] += l0
+                    if (lumaSum[a + 1] < ADD_STOP) lumaSum[a + 1] += l1
+                    if (lumaSum[c] < ADD_STOP) lumaSum[c] += l2
+                    if (lumaSum[c + 1] < ADD_STOP) lumaSum[c + 1] += l3
+                    peak = max(peak, max(max(lumaSum[a], lumaSum[a + 1]), max(lumaSum[c], lumaSum[c + 1])))
+
+                    val block = blockBase + column / 2
+                    if (weightSum[block] < ADD_STOP) {
+                        val chroma = chromaBase + column
+                        weightSum[block] += weight
+                        vSum[block] += ((vu[chroma].toInt() and 0xFF) - 128) * weight
+                        uSum[block] += ((vu[chroma + 1].toInt() and 0xFF) - 128) * weight
+                    }
+                }
+                column += 2
+            }
+            row += 2
+        }
+        brightest.accumulateAndGet(peak) { held, seen -> max(held, seen) }
+    }
+
+    override fun luma(index: Int): Int {
+        val top = white
+        return shown[min(lumaSum[index], top) * 1024 / top].toInt() and 0xFF
+    }
+
+    override fun chroma(index: Int): Int {
+        val block = index / 2
+        val weight = weightSum[block]
+        if (weight <= 0) return 128
+        // A block's weight is its four samples' light over sixteen, so this is what fills it.
+        val full = white / 4
+        val colour = (if (index % 2 == 0) vSum[block] else uSum[block]) / weight
+        return 128 + if (weight > full) colour * full / weight else colour
+    }
+}
+
+/** One frame's white, as light, in the units the sums are kept in. */
+private const val ADD_FULL = 4096
+
+/** Where a sum stops growing: so far past full that nothing more could show. */
+private const val ADD_STOP = ADD_FULL * 64
+
+private fun srgbToLinear(encoded: Double): Double =
+    if (encoded <= 0.04045) encoded / 12.92 else ((encoded + 0.055) / 1.055).pow(2.4)
+
+private fun linearToSrgb(linear: Double): Double =
+    if (linear <= 0.0031308) 12.92 * linear else 1.055 * linear.pow(1.0 / 2.4) - 0.055
 
 /**
  * Split [rows] between the processors, on whole pairs of rows. The camera does not wait: a merge

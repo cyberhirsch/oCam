@@ -120,13 +120,14 @@ reason, including running out of memory on a large still, the photograph is writ
 rather than not at all.
 
 **Many frames, one picture.** The button beside the file format moves the shutter between
-`ONE`, `HDR`, `VIDEO`, `PANO`, `PAINT`, `LONG`, `TRAIL` and `LAPSE`. In the last three a press starts taking frames at the ISO,
+`ONE`, `HDR`, `VIDEO`, `PANO`, `PAINT`, `BULB`, `LONG`, `TRAIL` and `LAPSE`. In the last three a press starts taking frames at the ISO,
 shutter, focus and white balance already set, and the picture being built replaces the live
 frame while it happens.
 
 | Mode | What stays | Ends |
 | --- | --- | --- |
 | `PAINT` | the brightest light each point has seen, with the colour that light had | on the shutter |
+| `BULB` | every frame's light added, as on a sensor left open; a point that is full stays white and pales, and darkens nothing else. Frames start four stops under the meter | on the shutter |
 | `LONG` | the average of every frame, which is what an ND filter would have gathered | after the time set in settings |
 | `TRAIL` | as `PAINT`, ignoring more noise; set the shutter to 5 to 30 seconds | on the shutter |
 
